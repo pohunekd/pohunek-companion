@@ -199,20 +199,25 @@ struct WireRequest {
 }
 
 /// The rows of a `GET /api/v2/collections/needs` body, sorted by `order`
-/// and cut to `max_items`. A row that does not parse is dropped and logged;
-/// a body without an `items` list is an error.
+/// and cut to `max_items`. A row that does not parse is dropped; one log
+/// line names the count and the first reason, so a hostile body cannot flood
+/// the log. A body without an `items` list is an error.
 pub fn parse_needs(value: Value, max_items: usize) -> Result<NeedsList, String> {
     let collection = serde_json::from_value::<WireCollection>(value)
         .map_err(|err| format!("the needs collection: {}", logged(&err.to_string())))?;
     let mut list = NeedsList::default();
+    let mut first_reason = None;
     for item in collection.items {
         match parse_item(item) {
             Ok(need) => list.needs.push(need),
             Err(reason) => {
-                warn!(reason = %reason, "board needs row dropped");
+                first_reason.get_or_insert(reason);
                 list.dropped += 1;
             }
         }
+    }
+    if let Some(reason) = first_reason {
+        warn!(dropped = list.dropped, first_reason = %reason, "board needs rows dropped");
     }
     list.needs.sort_by_key(|need| need.order);
     list.omitted = list.needs.len().saturating_sub(max_items);

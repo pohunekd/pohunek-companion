@@ -59,9 +59,12 @@ pub struct BoardClient {
 
 impl BoardClient {
     pub fn new(config: &BoardConfig, token: DeviceToken) -> Self {
-        // A redirect is refused, not followed: the token must reach only `board.url`.
+        // The token must reach only `board.url`: a redirect is refused, not
+        // followed, and the `*_PROXY` environment is ignored (a loopback
+        // `http` board would hand the token to the proxy in cleartext).
         let agent = ureq::Agent::config_builder()
             .https_only(config.url.starts_with("https://"))
+            .proxy(None)
             .max_redirects(0)
             .http_status_as_error(false)
             .timeout_global(Some(config.request_timeout()))
