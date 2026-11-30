@@ -10,7 +10,8 @@ use crate::open::is_openable_url;
 /// One Board row, ready to render as plain text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BoardRowView {
-    /// The item id, sanitized for display and logging.
+    /// The item id: whole when the row has a target (the id passed its
+    /// pattern), else sanitized and clipped; safe to display and log.
     pub id: String,
     pub title: String,
     /// The manager of a question, or what kind of item the row is.
@@ -58,12 +59,19 @@ fn row_view(need: &BoardNeed, board_url: &str, max_chars: usize) -> BoardRowView
         NeedKind::Request => "request".to_owned(),
         NeedKind::Other(kind) => inert_line(kind, max_chars),
     };
+    let target = open_target(board_url, need);
+    // An id that passed its pattern is kept whole, so the open action finds
+    // its row even when `max_chars` is shorter than the id.
+    let id = match target {
+        Some(_) => need.id.clone(),
+        None => inert_line(&need.id, max_chars),
+    };
     BoardRowView {
-        id: inert_line(&need.id, max_chars),
+        id,
         title,
         detail,
         answerable: need.answerable(),
-        target: open_target(board_url, need),
+        target,
     }
 }
 
