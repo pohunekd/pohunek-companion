@@ -822,12 +822,14 @@ top row and from the setup screen after a successful "Install Pohunek" or
 - **Run:** executes `hofmistr setup apply --yes --expect-plan <plan id>
   --json` as one fixed argv, with the id of the plan on screen, bounded by
   `setup.install_timeout_secs` (the apply can build from source; an expired
-  timeout kills the process group). The command refuses a plan id that no
+  timeout kills the process group, and the panel then says that steps may
+  have run without a rollback). The command refuses a plan id that no
   longer matches the machine; the panel shows that refusal and asks for a new
   plan. A step that became blocked shows the new plan with Run disabled.
   Otherwise the panel shows each step's result (done, unchanged, skipped or
   failed, with exit code, duration and the failure text) and what the command
-  rolled back or kept.
+  rolled back or kept. The result stays, also across closing the panel, until
+  the next Show plan.
 - **Output:** hand-written serde types read only the fields the panel shows
   and check the document's `schema` (`setup-plan.v1`, `setup-apply.v1`). A
   plan id must be 64 lowercase hex characters before it reaches argv. Step

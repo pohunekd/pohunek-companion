@@ -5,7 +5,7 @@
 //! No UI dependency; a command runs only when the caller asks for it.
 
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 
@@ -220,9 +220,12 @@ pub enum ApplyOutcome {
     /// Refused before anything ran: a step is blocked now. The command
     /// printed its current plan.
     Blocked(KitPlan),
-    /// No result document: a usage error, a crash, a timeout, or output the
-    /// companion cannot read.
+    /// No result document: a usage error, a crash, or output the companion
+    /// cannot read.
     Failed(String),
+    /// The run was killed at `setup.install_timeout_secs`: steps may have run,
+    /// and the command's own rollback did not.
+    TimedOut(String),
 }
 
 #[derive(Deserialize)]
@@ -385,10 +388,13 @@ pub fn kit_plan(cli: &Path, timeout: Duration, max_chars: usize) -> Result<KitPl
 /// `setup apply --yes --expect-plan <plan> --json`, one fixed argv, bounded
 /// by `timeout`.
 pub fn kit_apply(cli: &Path, plan: &PlanId, timeout: Duration, max_chars: usize) -> ApplyOutcome {
+    let started = Instant::now();
     match run(cli, &apply_args(plan), timeout) {
         Ok(captured) => {
             interpret_apply(captured.code, &captured.stdout, &captured.stderr, max_chars)
         }
+        // `run` fails after the deadline only by killing the process group.
+        Err(err) if started.elapsed() >= timeout => ApplyOutcome::TimedOut(clean(&err, max_chars)),
         Err(err) => ApplyOutcome::Failed(clean(&err, max_chars)),
     }
 }

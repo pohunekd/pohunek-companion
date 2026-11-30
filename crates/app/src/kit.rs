@@ -107,10 +107,10 @@ impl Kit {
         info!("kit panel opened");
         self.update(|inner| {
             inner.open = true;
+            // The last result and error stay until the next Show plan, so a
+            // run that finished while the panel was closed is still shown.
             if !inner.busy {
                 inner.plan = None;
-                inner.report = None;
-                inner.error.clear();
             }
         });
         self.locate();
@@ -229,6 +229,7 @@ impl Kit {
                 ApplyOutcome::PlanChanged { .. } => warn!("kit install refused: plan changed"),
                 ApplyOutcome::Blocked(_) => warn!("kit install refused: a step is blocked"),
                 ApplyOutcome::Failed(err) => warn!(error = %err, "kit install failed"),
+                ApplyOutcome::TimedOut(err) => warn!(error = %err, "kit install timed out"),
             }
             kit.update(|inner| {
                 inner.busy = false;
@@ -258,6 +259,13 @@ impl Kit {
                     ApplyOutcome::Failed(err) => {
                         inner.plan = None;
                         inner.error = err;
+                    }
+                    ApplyOutcome::TimedOut(err) => {
+                        inner.plan = None;
+                        inner.error = format!(
+                            "{err}. It was stopped: some steps may have run, and nothing was \
+                             rolled back. Press Show plan to see what is still to do."
+                        );
                     }
                 }
             });
