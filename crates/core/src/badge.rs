@@ -1,6 +1,9 @@
 use std::collections::BTreeMap;
 
 use icu_properties::CodePointMapData;
+use icu_properties::CodePointSetData;
+use icu_properties::props::DefaultIgnorableCodePoint;
+use icu_properties::props::Emoji;
 use icu_properties::props::GeneralCategory;
 
 const WORK_PREFIX: &str = "work.link.";
@@ -9,6 +12,13 @@ const ROLE_KEY: &str = "work.role";
 
 /// Marker appended to a clipped value.
 const ELLIPSIS: char = '…';
+
+/// U+2800 BRAILLE PATTERN BLANK.
+const BRAILLE_PATTERN_BLANK: char = '\u{2800}';
+
+/// The presentation selectors, kept when they follow an emoji.
+const TEXT_PRESENTATION_SELECTOR: char = '\u{FE0E}';
+const EMOJI_PRESENTATION_SELECTOR: char = '\u{FE0F}';
 
 /// The Pohunek Work link fields of a session as sanitized plain text.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -105,7 +115,10 @@ fn abbreviate_kind(kind: &str) -> Option<String> {
 }
 
 /// Drops control and invisible format characters from untrusted metadata,
-/// turns whitespace into single spaces, and trims the ends.
+/// turns whitespace into single spaces, and trims the ends. Control
+/// characters, general category Cf, default-ignorable characters and U+2800
+/// are dropped; the presentation selectors U+FE0E and U+FE0F survive when the
+/// character before them is an emoji.
 pub(crate) fn sanitize(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
     for c in value.chars() {
@@ -113,11 +126,37 @@ pub(crate) fn sanitize(value: &str) -> String {
             if !out.ends_with(' ') && !out.is_empty() {
                 out.push(' ');
             }
-        } else if !c.is_control() && !is_format_char(c) {
+        } else if !is_invisible(c, out.chars().next_back()) {
             out.push(c);
         }
     }
     out.trim_end().to_owned()
+}
+
+/// Whether `c` stays out of a rendered text: a control character, in the
+/// general category Cf, default-ignorable, or U+2800 BRAILLE PATTERN BLANK.
+/// The presentation selectors are kept when the character before them, the
+/// one already in the output, is an emoji.
+fn is_invisible(c: char, previous: Option<char>) -> bool {
+    if c.is_control() || is_format_char(c) {
+        return true;
+    }
+    if is_default_ignorable(c) {
+        let is_selector = matches!(c, TEXT_PRESENTATION_SELECTOR | EMOJI_PRESENTATION_SELECTOR);
+        return !is_selector || !previous.is_some_and(is_emoji);
+    }
+    c == BRAILLE_PATTERN_BLANK
+}
+
+/// Whether `c` has the Unicode property Default_Ignorable_Code_Point: the
+/// variation selectors, U+034F and the Hangul fillers among them.
+fn is_default_ignorable(c: char) -> bool {
+    CodePointSetData::new::<DefaultIgnorableCodePoint>().contains(c)
+}
+
+/// Whether `c` has the Unicode property Emoji.
+fn is_emoji(c: char) -> bool {
+    CodePointSetData::new::<Emoji>().contains(c)
 }
 
 /// Whether `c` is in the Unicode general category Cf (format): bidi controls,
@@ -233,5 +272,20 @@ mod tests {
             sanitize("a\u{0600}\u{180E}\u{2064}\u{FFF9}\u{1D173}\u{E0001}\u{E007F}b"),
             "ab"
         );
+    }
+
+    #[test]
+    fn sanitize_drops_default_ignorable_characters() {
+        assert_eq!(sanitize("ab\u{3164}\u{FE0F}\u{2800}\u{034F}cd"), "abcd");
+        assert_eq!(
+            sanitize("a\u{115F}\u{1160}\u{FFA0}\u{FE00}\u{E0100}b"),
+            "ab"
+        );
+    }
+
+    #[test]
+    fn sanitize_keeps_a_presentation_selector_after_an_emoji() {
+        assert_eq!(sanitize("\u{2764}\u{FE0F} ok"), "\u{2764}\u{FE0F} ok");
+        assert_eq!(sanitize("x\u{FE0F}"), "x");
     }
 }
