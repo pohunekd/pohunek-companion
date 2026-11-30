@@ -15,7 +15,9 @@ A narrow, always-available sidebar for the owner of a Pohunek daemon:
   with a menu to jump to them;
 - opening a session attaches to it in the owner's terminal;
 - a standalone dialog creates a session in a chosen project (see Creating a
-  session).
+  session);
+- what needs the owner on the manager board, as an attention surface only (see
+  Manager board).
 
 Non-goals: an embedded terminal, managing issues or PRs, editing herds or work
 links, a replacement for the Pohunek web control center.
@@ -717,6 +719,35 @@ or, on macOS, a terminal app. The binary resolution and macOS edge cases follow
 the existing pohunek-work native GUI (`native/crates/gui/src/attach.rs`,
 `bin_resolver.rs`).
 
+## Manager board
+
+The companion can show what needs the owner on one manager board (its "Needs
+you" list) and answer simple questions there. It stays an attention surface,
+per the Non-goals: it never creates, edits or closes issues or PRs, and
+anything it cannot answer is opened on the board.
+
+- **Config:** an optional `[board]` section in `companion.toml` (`BoardConfig`
+  in `crates/core/src/config.rs` documents every key). `url` is the board's
+  owner listener, `https`, or `http` only to a loopback host (the same rule as
+  `setup.release_base_url`); `name` labels the board; `token_file` is the
+  absolute path of the token file. `request_timeout_ms`,
+  `poll_interval_secs`, `needs_max_items` and `text_max_chars` are optional
+  tunables with documented defaults. An invalid value fails at startup naming
+  the key. Without a `[board]` section the companion makes no board request.
+- **Device token:** the owner creates it on the board with the single scope
+  `answer` (which includes `read`); the companion never creates tokens. In
+  memory it is a `DeviceToken` (`crates/core/src/board_token.rs`): visible
+  ASCII only, so it cannot split an HTTP header, with a redacted `Debug` and
+  no `Display` or `Serialize`. It never reaches a log line, an error message,
+  the UI, or argv.
+- **Token storage:** `token_file` holds the token on one line. It is used only
+  when it is a regular file (not a symlink) owned by the current user with
+  mode 0600 or stricter; the checks run on the opened descriptor. `pohunek-companion
+  board token set` reads one line from stdin (never from argv) and writes the
+  file through an exclusively created 0600 temporary file renamed into place;
+  `board token status` reports stored or not stored, never the value; `board
+  token clear` removes the file. The OS keyring is a separate, later step.
+
 ## M0 spike result
 
 Decision: **go with Slint.** Tray and drag and drop work on Linux (sway,
@@ -905,3 +936,6 @@ No claim is made that the tray or drag and drop work on macOS.
   manager key); herd blocks once Pohunek ships herd records.
 - **M4 Multi-host and packaging:** `host.discover`, macOS app bundle, Linux
   package.
+- **M5 Manager board:** board config and device token, the board's Needs you
+  list and tray badge, answering simple questions, and the manager kit install
+  on the setup screen (see Manager board).

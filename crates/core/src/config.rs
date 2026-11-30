@@ -63,6 +63,12 @@ pub enum ConfigError {
         target: String,
         problem: String,
     },
+    #[error("invalid {path}: `board.{key}` {problem}")]
+    Board {
+        path: PathBuf,
+        key: &'static str,
+        problem: String,
+    },
     #[error(
         "invalid {path}: `daemon.reconnect_initial_ms` ({initial}) must not exceed \
          `daemon.reconnect_max_ms` ({max})"
@@ -96,6 +102,9 @@ pub struct Config {
     /// only). Example: `[[hosts]]` with `target = "zajcaair"` and
     /// `label = "Air"`.
     pub hosts: Vec<HostConfig>,
+    /// `[board]` table: the manager board whose Needs you list the companion
+    /// shows. Optional; without it the companion makes no board request.
+    pub board: Option<BoardConfig>,
     /// `attach_command`: argv template that opens a session in a terminal,
     /// as an array of words (no shell is involved). Optional; when absent,
     /// clicking a session reports that attach is not configured. `{bin}`
@@ -151,6 +160,7 @@ impl Default for Config {
             setup: SetupConfig::default(),
             new_session: NewSessionConfig::default(),
             hosts: Vec::new(),
+            board: None,
             attach_command: None,
             attach_terminal: None,
             pohunek_bin: "pohunek".to_owned(),
@@ -207,6 +217,106 @@ impl HostConfig {
             Some(label) if !label.is_empty() => label,
             _ => sanitize(&self.target),
         }
+    }
+}
+
+/// `[board]` table: one manager board's owner listener. `url`, `name` and
+/// `token_file` are required once the table exists. Example:
+/// `url = "https://board.example.org"`, `name = "Work"`,
+/// `token_file = "/home/me/.config/pohunek/board.token"`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BoardConfig {
+    /// `board.url`: base URL of the board's owner listener. Must be `https`,
+    /// or `http` to a loopback host (127.0.0.1, localhost, [::1]); no
+    /// credentials, query or fragment. Required.
+    pub url: String,
+    /// `board.name`: short label of the board in the UI and in token
+    /// messages. Required, not empty, no surrounding whitespace or control
+    /// characters.
+    pub name: String,
+    /// `board.token_file`: absolute path of the file that holds the device
+    /// token on one line. It must be a regular file of the current user with
+    /// mode 0600 or stricter; `pohunek-companion board token set` writes it.
+    /// Required.
+    pub token_file: PathBuf,
+    /// `board.request_timeout_ms`: time allowed for one board request, in
+    /// milliseconds, greater than zero. Optional; default 10000.
+    #[serde(default = "BoardConfig::default_request_timeout_ms")]
+    pub request_timeout_ms: u64,
+    /// `board.poll_interval_secs`: how often the board's Needs you list is
+    /// read, in seconds, greater than zero. Optional; default 30.
+    #[serde(default = "BoardConfig::default_poll_interval_secs")]
+    pub poll_interval_secs: u64,
+    /// `board.needs_max_items`: most Needs you rows kept from one read,
+    /// greater than zero. Optional; default 200.
+    #[serde(default = "BoardConfig::default_needs_max_items")]
+    pub needs_max_items: usize,
+    /// `board.text_max_chars`: longest board title or body shown, in
+    /// characters, greater than zero; longer text is clipped. Optional;
+    /// default 2000.
+    #[serde(default = "BoardConfig::default_text_max_chars")]
+    pub text_max_chars: usize,
+}
+
+impl BoardConfig {
+    fn default_request_timeout_ms() -> u64 {
+        10_000
+    }
+
+    fn default_poll_interval_secs() -> u64 {
+        30
+    }
+
+    fn default_needs_max_items() -> usize {
+        200
+    }
+
+    fn default_text_max_chars() -> usize {
+        2000
+    }
+
+    pub fn request_timeout(&self) -> Duration {
+        Duration::from_millis(self.request_timeout_ms)
+    }
+
+    pub fn poll_interval(&self) -> Duration {
+        Duration::from_secs(self.poll_interval_secs)
+    }
+
+    /// The first unusable key and why.
+    fn problem(&self) -> Option<(&'static str, String)> {
+        if let Err(problem) = crate::install::check_base_url(&self.url) {
+            return Some(("url", problem));
+        }
+        if self.name.trim().is_empty() {
+            return Some(("name", "must not be empty".to_owned()));
+        }
+        if self.name != self.name.trim() || self.name.chars().any(char::is_control) {
+            return Some((
+                "name",
+                "must not hold surrounding whitespace or control characters".to_owned(),
+            ));
+        }
+        if !self.token_file.is_absolute() {
+            return Some((
+                "token_file",
+                format!(
+                    "must be an absolute path, got {}",
+                    self.token_file.display()
+                ),
+            ));
+        }
+        let usize_key = |value: usize| u64::try_from(value).unwrap_or(u64::MAX);
+        [
+            ("request_timeout_ms", self.request_timeout_ms),
+            ("poll_interval_secs", self.poll_interval_secs),
+            ("needs_max_items", usize_key(self.needs_max_items)),
+            ("text_max_chars", usize_key(self.text_max_chars)),
+        ]
+        .into_iter()
+        .find(|(_, value)| *value == 0)
+        .map(|(key, _)| (key, "must be greater than zero".to_owned()))
     }
 }
 
@@ -739,6 +849,13 @@ impl Config {
                 });
             }
         }
+        if let Some((key, problem)) = self.board.as_ref().and_then(BoardConfig::problem) {
+            return Err(ConfigError::Board {
+                path: path.to_owned(),
+                key,
+                problem,
+            });
+        }
         if self.pohunek_bin.is_empty() {
             return Err(ConfigError::EmptyPohunekBin {
                 path: path.to_owned(),
@@ -883,6 +1000,73 @@ mod tests {
         }
         let msg = parse("[[hosts]]\nlabel = \"x\"\n").unwrap_err().to_string();
         assert!(msg.contains("target"), "{msg}");
+    }
+
+    const BOARD: &str = "[board]\nurl = \"https://board.example.org\"\nname = \"Work\"\n\
+                         token_file = \"/s/board.token\"\n";
+
+    #[test]
+    fn board_section_is_optional_and_parses_with_defaults() {
+        assert_eq!(parse("").unwrap().board, None);
+        let board = parse(BOARD).unwrap().board.expect("board section");
+        assert_eq!(board.url, "https://board.example.org");
+        assert_eq!(board.name, "Work");
+        assert_eq!(board.token_file, PathBuf::from("/s/board.token"));
+        assert_eq!(board.request_timeout(), Duration::from_secs(10));
+        assert_eq!(board.poll_interval(), Duration::from_secs(30));
+        assert_eq!((board.needs_max_items, board.text_max_chars), (200, 2000));
+        let loopback = BOARD.replace("https://board.example.org", "http://127.0.0.1:8080");
+        assert!(parse(&loopback).unwrap().board.is_some());
+        let tuned = format!("{BOARD}request_timeout_ms = 5\ntext_max_chars = 7\n");
+        let board = parse(&tuned).unwrap().board.expect("board section");
+        assert_eq!((board.request_timeout_ms, board.text_max_chars), (5, 7));
+    }
+
+    #[test]
+    fn invalid_board_section_fails_naming_the_key() {
+        let without_token_file = "[board]\nurl = \"https://b.example\"\nname = \"W\"\n";
+        for (text, key) in [
+            (
+                BOARD.replace("https://board.example.org", "http://board.example.org"),
+                "board.url",
+            ),
+            (
+                BOARD.replace("https://board.example.org", "ftp://b"),
+                "board.url",
+            ),
+            (
+                BOARD.replace("https://board.example.org", "https://u@b.example"),
+                "board.url",
+            ),
+            (
+                BOARD.replace("/s/board.token", "board.token"),
+                "board.token_file",
+            ),
+            (BOARD.replace("\"Work\"", "\"\""), "board.name"),
+            (BOARD.replace("\"Work\"", "\" Work\""), "board.name"),
+            (
+                format!("{BOARD}poll_interval_secs = 0\n"),
+                "board.poll_interval_secs",
+            ),
+            (
+                format!("{BOARD}needs_max_items = 0\n"),
+                "board.needs_max_items",
+            ),
+        ] {
+            let msg = parse(&text).unwrap_err().to_string();
+            assert!(msg.contains(&format!("`{key}`")), "{msg}");
+        }
+        for (text, key) in [
+            (without_token_file.to_owned(), "token_file"),
+            (
+                "[board]\nname = \"W\"\ntoken_file = \"/t\"\n".to_owned(),
+                "url",
+            ),
+            (format!("{BOARD}token = \"x\"\n"), "token"),
+        ] {
+            let msg = parse(&text).unwrap_err().to_string();
+            assert!(msg.contains(&format!("`{key}`")), "{msg}");
+        }
     }
 
     #[test]

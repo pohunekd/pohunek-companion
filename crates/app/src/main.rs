@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
 mod assistant;
+mod board;
 mod cli;
 mod completion;
 mod confirm;
@@ -1623,6 +1624,12 @@ fn main() -> Result<(), slint::PlatformError> {
             assistant::run(args)
         }
         Some(Command::Desktop { action }) => run_desktop_command(action),
+        Some(Command::Board { command }) => {
+            if let Err(err) = logging::init() {
+                eprintln!("logging disabled: {err}");
+            }
+            board::run(command)
+        }
         Some(Command::Completions { shell, dynamic }) => {
             if let Err(err) = completion::run(shell, dynamic) {
                 eprintln!("completions: {err}");

@@ -7,6 +7,7 @@ mod attach_macos;
 mod attach_path;
 mod attention_isolation;
 mod badge;
+mod board_token;
 mod config;
 mod connect;
 mod detail;
@@ -45,9 +46,13 @@ pub use attach::{AttachConfig, AttachError, AttachRefusal, AttachTemplate, attac
 pub use attach_macos::AttachTerminal;
 pub use attention_isolation::IsolationSupport;
 pub use badge::{WorkBadge, WorkFacts, clip_display, clip_middle};
+pub use board_token::{
+    DeviceToken, TokenError, TokenFileError, TokenStatus, clear_token, read_token, store_token,
+    token_status,
+};
 pub use config::{
-    Config, ConfigError, DaemonConfig, HostConfig, LayoutConfig, NewSessionConfig, PlacementRule,
-    SetupConfig, TrayConfig, ViewConfig,
+    BoardConfig, Config, ConfigError, DaemonConfig, HostConfig, LayoutConfig, NewSessionConfig,
+    PlacementRule, SetupConfig, TrayConfig, ViewConfig,
 };
 pub use connect::host_naming_this_machine;
 pub use detail::{DetailField, DetailSection, SessionDetails};

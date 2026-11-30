@@ -16,11 +16,13 @@
 - Herd membership and Pohunek Work links (`work.link.*`, `work.role`, legacy
   `link.*`) are read-only structure for the companion. A drag never adds or
   removes a herd member or relinks a work item.
-- No network calls other than to Pohunek daemons, with one exception: the setup
-  screen's Install action downloads the release files of the pinned Pohunek tag
-  (`setup.release_base_url`, GitHub by default) over HTTPS, and only after the
-  owner clicked it. GitHub, Linear and similar providers are otherwise reached
-  only through metadata Pohunek Work already wrote.
+- No network calls other than to Pohunek daemons, with two exceptions: the
+  setup screen's Install action downloads the release files of the pinned
+  Pohunek tag (`setup.release_base_url`, GitHub by default) over HTTPS, and
+  only after the owner clicked it; and the manager board's owner listener
+  (`board.url`), only when the `[board]` section exists. GitHub, Linear and
+  similar providers are otherwise reached only through metadata Pohunek Work
+  already wrote.
 
 ## Rust
 
@@ -65,6 +67,11 @@
   untrusted input for rendering and for command templates: pass it as argv,
   never through a shell string.
 - Never read `.env*`, key, or credential files.
+- The board device token is a secret: keep it in `DeviceToken`, never in a
+  plain `String` that outlives the read, and never put it in argv, a log line,
+  an error message, `Debug` output, or the UI. It is read only from
+  `board.token_file` after the file passed the owner and mode checks, and
+  written only by `board token set` from stdin.
 
 ## Logging
 
