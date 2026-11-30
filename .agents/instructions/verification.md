@@ -97,6 +97,44 @@ The dialog runs the same binary with the sidebar's recorded environment (isolate
 daemon, config, backend) on its own free port; `stop` and `restart` stop every
 dialog it started.
 
+### Board owner API stub
+
+Board features are checked against `scripts/board-stub` (python3 standard
+library only), never against a real board. It serves made-up data, in memory
+only, on a loopback address:
+
+```bash
+scripts/board-stub --token-file T --log L   # prints http://127.0.0.1:<port> as the first stdout line
+  [--bind 127.0.0.1|::1]                    # loopback IP literal; other addresses and hostnames are refused
+  [--port N]                                # default: a free port
+  [--mode ok|unauthorized|forbidden|version-mismatch|slow] [--delay-ms N]
+curl -H "Authorization: Bearer $(cat T)" http://127.0.0.1:<port>/api/v2/collections/needs
+```
+
+- Endpoints: `GET /api/versions` (`{"owner":{"minimum":2,"maximum":2}}`),
+  `GET /api/v2/collections/needs` (`ETag`, 304 on a matching
+  `If-None-Match`), and `POST /api/v2/questions/<id>/answer` with
+  `{"values":{...},"note":...}` and `If-Match: <item etag>` (428 missing,
+  412 stale, 404 unknown or already answered, 400 values that do not fit the
+  schema). A valid answer removes the item and bumps `rev` and the collection
+  etag.
+- Every request needs `Authorization: Bearer <token>` with the content of
+  `--token-file`; anything else is 401 with `{"error": "..."}`. When the file
+  does not exist, the stub writes a random token into it (mode 0600) and never
+  prints it. Keep it in a scratch directory.
+- Data set: one question per field kind (single choice with `recommended`,
+  confirm, short text, multi-line text, number, multiple choice), one with
+  `grant_scope`, one `request` row, and one whose title and body hold hostile
+  text (markup, `javascript:` links, control and bidi characters, 10 000
+  characters). Restart the stub to restore it.
+- Modes: `ok`; `unauthorized` (every request 401); `forbidden` (answers 403,
+  reads 200: a token without scope `answer`); `version-mismatch`
+  (`/api/versions` answers owner `{"minimum":3,"maximum":3}`); `slow` (each
+  answer waits `--delay-ms`, which that mode requires).
+- `--log` gets one JSON line per request (`ts`, `method`, `path` without the
+  query, `status`), never a header or the token.
+- Stop it with Ctrl-C, or by the PID recorded when it was started.
+
 ## Published evidence
 
 The repository is public. Screenshots, logs, and PR or issue text must not
