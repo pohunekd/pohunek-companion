@@ -1290,14 +1290,15 @@ board_stub_running() {
 }
 
 # Starts `scripts/board-stub` in mode $2 for isolated directory $1, on port $3
-# (default: a port the stub picks), with its token file, request log and
-# records in $1/board. An existing token file is reused, so the token survives
-# a restart. The stub carries the isolated XDG_RUNTIME_DIR, so stopping the
-# isolated run also reaches it.
+# (0: a port the stub picks), with delay $4 for `slow` (from board_delay_ms,
+# validated by the caller), its token file, request log and records in
+# $1/board. An existing token file is reused, so the token survives a restart.
+# The stub carries the isolated XDG_RUNTIME_DIR, so stopping the isolated run
+# also reaches it.
 start_board_stub() {
-    local iso=$1 mode=$2 port=${3:-0} dir=$1/board pid i url
+    local iso=$1 mode=$2 port=$3 delay=${4:-} dir=$1/board pid i url
     local -a extra=()
-    [ "$mode" != slow ] || extra=(--delay-ms "$(board_delay_ms)")
+    [ "$mode" != slow ] || extra=(--delay-ms "$delay")
     mkdir -p "$dir" && chmod 700 "$dir" || return 1
     : >"$dir/url"
     (
@@ -1320,10 +1321,15 @@ start_board_stub() {
         kill "$pid" 2>/dev/null || true
         return 1
     fi
-    chmod 600 "$dir/token" || return 1
+    port=${BASH_REMATCH[1]}
+    # Without its start time the stub could never be stopped by pid.
+    if ! chmod 600 "$dir/token" || ! ps -o lstart= -p "$pid" >"$dir/lstart" 2>/dev/null || [ ! -s "$dir/lstart" ]; then
+        echo "ui-agent: cannot secure or record the board stub" >&2
+        kill "$pid" 2>/dev/null || true
+        return 1
+    fi
     echo "$pid" >"$dir/pid"
-    ps -o lstart= -p "$pid" >"$dir/lstart" 2>/dev/null || true
-    echo "${BASH_REMATCH[1]}" >"$dir/port"
+    echo "$port" >"$dir/port"
     echo "$mode" >"$dir/mode"
     echo "$url" >"$dir/base-url"
     echo "ui-agent board stub: $url (mode $mode)" >&2
@@ -1360,14 +1366,16 @@ stop_board_stub() {
 
 # Restarts the board stub in mode $1 on the same port with the same token.
 board_restart() {
-    local mode=${1:-ok} dir iso port
+    local mode=${1:-ok} dir iso port delay=""
     [ $# -le 1 ] || die "board-restart takes at most one mode"
     check_board_mode "$mode"
+    # Validated before the running stub is stopped.
+    [ "$mode" != slow ] || delay=$(board_delay_ms)
     dir=$(board_dir)
     iso=$(cat "$iso_file")
     port=$(cat "$dir/port")
     stop_board_stub keep >/dev/null
-    start_board_stub "$iso" "$mode" "$port" || die "cannot restart the board stub on port $port"
+    start_board_stub "$iso" "$mode" "$port" "$delay" || die "cannot restart the board stub on port $port"
 }
 
 # Runs `pohunek-companion board ARGS` with the isolated config, so it reads the
@@ -1451,7 +1459,8 @@ start() {
         die "--setup cannot be combined with --owner-daemon, --sessions, --showcase or --remote-host"
     [ -z "$board_mode" ] || { [ "$isolated" -eq 1 ] && [ -z "$setup_state" ]; } ||
         die "--board needs the isolated daemon and cannot be combined with --owner-daemon or --setup"
-    [ "$board_mode" != slow ] || board_delay_ms >/dev/null
+    local board_delay=""
+    [ "$board_mode" != slow ] || board_delay=$(board_delay_ms)
     need python3
     need curl
     need jq
@@ -1484,7 +1493,7 @@ start() {
             write_option_profiles "$iso" || { stop >/dev/null 2>&1 || true; die "cannot write the option profiles"; }
         fi
         if [ -n "$board_mode" ]; then
-            start_board_stub "$iso" "$board_mode" || { stop >/dev/null 2>&1 || true; die "cannot start the board stub"; }
+            start_board_stub "$iso" "$board_mode" 0 "$board_delay" || { stop >/dev/null 2>&1 || true; die "cannot start the board stub"; }
         fi
     fi
 
@@ -1742,7 +1751,8 @@ case $cmd in
     board-log)
         [ $# -eq 0 ] || die "board-log takes no arguments"
         board_log_dir=$(board_dir)
-        cat "$board_log_dir/requests.log" 2>/dev/null || true
+        [ -s "$board_log_dir/requests.log" ] || die "the board stub has logged no request yet"
+        cat "$board_log_dir/requests.log"
         ;;
     board-needs) board_cli needs "$@" ;;
     board-restart) board_restart "$@" ;;
