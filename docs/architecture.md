@@ -302,7 +302,7 @@ new-session key (#219), and the known limitation.
   `companion.group`; its value is the group's display name. No other key is
   added. The value is trimmed; a value that is empty, longer than
   `layout.group_name_max_bytes` UTF-8 bytes (default 64, at most the daemon's
-  4096) or that contains a control or bidirectional-format character is
+  4096) or that contains a control or invisible format (Unicode Cf) character is
   treated as absent and logged once at `warn` with the host, session id and
   reason, never the value. A valid value is shown through `badge::sanitize`.
   The rules live in `crates/core/src/group_key.rs`.
@@ -788,7 +788,8 @@ anything it cannot answer is opened on the board.
   question id must match `^q-[0-9a-f]+$`; a row that fails that or does not
   parse is dropped and logged. Rows are sorted by `order` and cut to
   `board.needs_max_items`. Board text is shown only through `inert_line`
-  (control and bidi characters removed, clipped to `board.text_max_chars`).
+  (control and invisible format characters removed, clipped to
+  `board.text_max_chars`).
 - **Answerable rule:** the companion answers a row itself only when it is a
   question without `grant_scope` (answering a grant creates a delegation)
   whose fields, at least one, are all a `choice` with `multiple: false`, a

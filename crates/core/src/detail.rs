@@ -51,7 +51,7 @@ pub(crate) struct DetailSource<'a> {
 /// Local host value shown for a session of the local daemon.
 const LOCAL_HOST_NAME: &str = "local";
 
-/// Drops control and bidirectional-format characters but keeps spaces, which
+/// Drops control and invisible format characters but keeps spaces, which
 /// are significant in paths.
 fn plain(value: &str) -> String {
     value

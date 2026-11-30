@@ -101,7 +101,7 @@ fn abbreviate_kind(kind: &str) -> Option<String> {
     }
 }
 
-/// Drops control and bidirectional-format characters from untrusted metadata,
+/// Drops control and invisible format characters from untrusted metadata,
 /// turns whitespace into single spaces, and trims the ends.
 pub(crate) fn sanitize(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
@@ -117,8 +117,34 @@ pub(crate) fn sanitize(value: &str) -> String {
     out.trim_end().to_owned()
 }
 
+/// Whether `c` is in the Unicode general category Cf (format), as of Unicode
+/// 16.0. The standard library has no category lookup and no crate in the tree
+/// exposes one, so the ranges are listed here. U+2065 is unassigned and kept
+/// inside the U+2060..=U+206F range because it is reserved as default-ignorable.
 pub(crate) fn is_format_char(c: char) -> bool {
-    matches!(c, '\u{061C}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}')
+    matches!(
+        c,
+        '\u{00AD}'
+            | '\u{0600}'..='\u{0605}'
+            | '\u{061C}'
+            | '\u{06DD}'
+            | '\u{070F}'
+            | '\u{0890}'..='\u{0891}'
+            | '\u{08E2}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{FEFF}'
+            | '\u{FFF9}'..='\u{FFFB}'
+            | '\u{110BD}'
+            | '\u{110CD}'
+            | '\u{13430}'..='\u{1343F}'
+            | '\u{1BCA0}'..='\u{1BCA3}'
+            | '\u{1D173}'..='\u{1D17A}'
+            | '\u{E0001}'
+            | '\u{E0020}'..='\u{E007F}'
+    )
 }
 
 /// Clips `text` to at most `max_chars` characters, ending with an ellipsis
@@ -219,5 +245,14 @@ mod tests {
         .unwrap();
         assert_eq!(badge.link, "weird A BC");
         assert_eq!(clip_display("abcdef", 4), "abc…");
+    }
+
+    #[test]
+    fn sanitize_drops_every_invisible_format_character() {
+        assert_eq!(sanitize("ab\u{E0041}\u{00AD}cd"), "abcd");
+        assert_eq!(
+            sanitize("a\u{0600}\u{180E}\u{2064}\u{FFF9}\u{1D173}\u{E0001}\u{E007F}b"),
+            "ab"
+        );
     }
 }

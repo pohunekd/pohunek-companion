@@ -211,7 +211,7 @@ pub enum GroupError {
     EmptyName,
     #[error("a group name is longer than the configured limit")]
     NameTooLong,
-    #[error("a group name cannot contain a control or bidirectional-format character")]
+    #[error("a group name cannot contain a control or invisible format character")]
     NameHasControlCharacter,
     #[error("a group named {0:?} already exists")]
     DuplicateName(String),

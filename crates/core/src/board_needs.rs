@@ -129,7 +129,7 @@ pub struct NeedsList {
     pub dropped: usize,
 }
 
-/// Board text made safe for one line: control and bidi characters removed,
+/// Board text made safe for one line: control and invisible format characters removed,
 /// whitespace collapsed, clipped to `max_chars`.
 pub fn inert_line(text: &str, max_chars: usize) -> String {
     clip_display(&sanitize(text), max_chars)
