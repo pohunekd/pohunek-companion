@@ -304,6 +304,9 @@ Rules for the MCP route:
   `attach_command` is `["true"]`, so clicking a session row logs an `attach`
   line (`target/ui-agent/logs/companion.json`) instead of opening a terminal.
   Never click a row with the owner's real `attach_command`.
+  `open_command` is `["true", "{target}"]`, so "Open folder" and "Open link"
+  log the target instead of opening it, and `UI_AGENT_CONFIG_EXTRA` cannot
+  override it.
 - It also sets a temporary `XDG_STATE_HOME` (inside the isolated directory in
   the default mode), so the run reads and writes its
   own layout file (`scripts/ui-agent layout` prints the path), never the

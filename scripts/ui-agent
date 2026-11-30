@@ -1463,6 +1463,8 @@ start() {
     # would reach the owner's OS keyring.
     [[ ${UI_AGENT_CONFIG_EXTRA:-} != *token_store* ]] ||
         die "UI_AGENT_CONFIG_EXTRA sets board.token_store; ui-agent runs keep the board token in board.token_file"
+    [[ ${UI_AGENT_CONFIG_EXTRA:-} != *open_command* ]] ||
+        die "UI_AGENT_CONFIG_EXTRA sets open_command; ui-agent runs set their own, which only logs the target"
     local board_delay=""
     [ "$board_mode" != slow ] || board_delay=$(board_delay_ms)
     need python3
@@ -1503,13 +1505,18 @@ start() {
 
     # A temporary config whose attach command is harmless (a click on a
     # session row runs `true` instead of opening a terminal on the owner's
-    # desktop) and a temporary state directory, so the run reads and writes its
-    # own layout.toml and never the owner's. In isolated mode the app reads the
-    # config under the isolated directory.
+    # desktop) and whose open command is harmless (open actions only log
+    # their target instead of opening a file manager or browser on the
+    # owner's desktop), and a temporary state directory, so the run reads and
+    # writes its own layout.toml and never the owner's. In isolated mode the
+    # app reads the config under the isolated directory.
     local config_dir="$state/config/pohunek"
     [ -z "$iso" ] || config_dir="$iso/config/pohunek"
     mkdir -p "$config_dir"
     echo 'attach_command = ["true"]' >"$config_dir/companion.toml"
+    # Open actions log their target instead of opening a file manager or
+    # browser on the owner's desktop; a root key, so it precedes every table.
+    echo 'open_command = ["true", "{target}"]' >>"$config_dir/companion.toml"
     if [ -n "$setup_state" ] && [ -f "$iso/setup-cli" ]; then
         printf 'pohunek_bin = "%s"\n' "$(cat "$iso/setup-cli")" >>"$config_dir/companion.toml"
     fi
