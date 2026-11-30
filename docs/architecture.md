@@ -731,7 +731,8 @@ anything it cannot answer is opened on the board.
   owner listener, `https`, or `http` only to a loopback host (the same rule as
   `setup.release_base_url`); `name` labels the board; `token_file` is the
   absolute path of the token file. `request_timeout_ms`,
-  `poll_interval_secs`, `needs_max_items` and `text_max_chars` are optional
+  `poll_interval_secs`, `needs_max_items`, `text_max_chars` and
+  `response_max_kib` are optional
   tunables with documented defaults. An invalid value fails at startup naming
   the key. Without a `[board]` section the companion makes no board request.
 - **Device token:** the owner creates it on the board with the single scope
@@ -747,6 +748,34 @@ anything it cannot answer is opened on the board.
   file through an exclusively created 0600 temporary file renamed into place;
   `board token status` reports stored or not stored, never the value; `board
   token clear` removes the file. The OS keyring is a separate, later step.
+- **Owner API client:** `BoardClient` (`crates/core/src/board_client.rs`)
+  speaks owner API v2 over `ureq` with `board.request_timeout_ms`, redirects
+  refused (the token reaches only `board.url`), and bodies capped at
+  `board.response_max_kib`. Every request carries `Authorization: Bearer
+  <token>`. Failures are typed (`BoardError`): `Unreachable` with the reason,
+  `Unauthorized` (401), `Forbidden` (403), `VersionMismatch` naming both
+  ranges, and `Protocol` for anything else the client does not expect.
+- **Endpoints:** `GET /api/versions` is the version gate: the `owner` range
+  must contain 2. It runs before the first read and again after any failure.
+  `GET /api/v2/collections/needs` reads the Needs you list with
+  `If-None-Match` of the last `ETag`; a 304 keeps the last list.
+- **Needs you rows:** hand-written serde types (`crates/core/src/board_needs.rs`)
+  read only the fields the companion uses and ignore unknown ones: item
+  `type`, `id`, `order`, `etag`; a question's `id`, `title`, `body`,
+  `manager`, `grant_scope` and `schema.fields`; a request's `title`. A
+  question id must match `^q-[0-9a-f]+$`; a row that fails that or does not
+  parse is dropped and logged. Rows are sorted by `order` and cut to
+  `board.needs_max_items`. Board text is shown only through `inert_line`
+  (control and bidi characters removed, clipped to `board.text_max_chars`).
+- **Answerable rule:** the companion answers a row itself only when it is a
+  question without `grant_scope` (answering a grant creates a delegation)
+  whose fields, at least one, are all a `choice` with `multiple: false`, a
+  `boolean`, or a `text` with `multiline: false`. A field type or item type
+  the client does not know, or a missing flag, makes the row "open on the
+  board".
+- **CLI:** `pohunek-companion board needs` prints one line per row (id,
+  `answerable` or `on board`, title) or the error, exiting 1 on an error;
+  `--reads N` reads N times `board.poll_interval_secs` apart.
 
 ## M0 spike result
 

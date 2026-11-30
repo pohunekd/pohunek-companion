@@ -7,6 +7,8 @@ mod attach_macos;
 mod attach_path;
 mod attention_isolation;
 mod badge;
+mod board_client;
+mod board_needs;
 mod board_token;
 mod config;
 mod connect;
@@ -46,6 +48,11 @@ pub use attach::{AttachConfig, AttachError, AttachRefusal, AttachTemplate, attac
 pub use attach_macos::AttachTerminal;
 pub use attention_isolation::IsolationSupport;
 pub use badge::{WorkBadge, WorkFacts, clip_display, clip_middle};
+pub use board_client::{BoardClient, BoardError, NeedsRead};
+pub use board_needs::{
+    BoardNeed, FieldKind, NeedKind, NeedsList, OWNER_API_VERSION, VersionRange, inert_line,
+    is_question_id,
+};
 pub use board_token::{
     DeviceToken, TokenError, TokenFileError, TokenStatus, clear_token, read_token, store_token,
     token_status,

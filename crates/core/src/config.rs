@@ -257,6 +257,11 @@ pub struct BoardConfig {
     /// default 2000.
     #[serde(default = "BoardConfig::default_text_max_chars")]
     pub text_max_chars: usize,
+    /// `board.response_max_kib`: largest board response body read, in KiB,
+    /// greater than zero; a larger body is refused as a protocol error.
+    /// Optional; default 4096.
+    #[serde(default = "BoardConfig::default_response_max_kib")]
+    pub response_max_kib: u64,
 }
 
 impl BoardConfig {
@@ -276,12 +281,21 @@ impl BoardConfig {
         2000
     }
 
+    fn default_response_max_kib() -> u64 {
+        4096
+    }
+
     pub fn request_timeout(&self) -> Duration {
         Duration::from_millis(self.request_timeout_ms)
     }
 
     pub fn poll_interval(&self) -> Duration {
         Duration::from_secs(self.poll_interval_secs)
+    }
+
+    /// `response_max_kib` in bytes.
+    pub fn response_max_bytes(&self) -> u64 {
+        self.response_max_kib.saturating_mul(1024)
     }
 
     /// The first unusable key and why.
@@ -313,6 +327,7 @@ impl BoardConfig {
             ("poll_interval_secs", self.poll_interval_secs),
             ("needs_max_items", usize_key(self.needs_max_items)),
             ("text_max_chars", usize_key(self.text_max_chars)),
+            ("response_max_kib", self.response_max_kib),
         ]
         .into_iter()
         .find(|(_, value)| *value == 0)
@@ -1051,6 +1066,10 @@ mod tests {
             (
                 format!("{BOARD}needs_max_items = 0\n"),
                 "board.needs_max_items",
+            ),
+            (
+                format!("{BOARD}response_max_kib = 0\n"),
+                "board.response_max_kib",
             ),
         ] {
             let msg = parse(&text).unwrap_err().to_string();
