@@ -30,6 +30,11 @@ pub enum Command {
     /// Install or remove the desktop entry and icons (Linux only).
     #[command(name = DESKTOP_COMMAND, hide = !cfg!(target_os = "linux"))]
     Desktop { action: DesktopAction },
+    /// Manage the manager board set in the `[board]` section of companion.toml.
+    Board {
+        #[command(subcommand)]
+        command: BoardCommand,
+    },
     /// Print a shell completion script to stdout.
     Completions {
         /// Shell to generate the script for.
@@ -39,6 +44,28 @@ pub enum Command {
         #[arg(long)]
         dynamic: bool,
     },
+}
+
+#[derive(Debug, Clone, Copy, Subcommand)]
+pub enum BoardCommand {
+    /// Store, check or remove the device token kept in `board.token_file`.
+    Token {
+        #[command(subcommand)]
+        action: TokenAction,
+    },
+}
+
+/// The token is never an argument: it would show in the process list and the
+/// shell history.
+#[derive(Debug, Clone, Copy, Subcommand)]
+pub enum TokenAction {
+    /// Read the device token as one line from stdin and write it to
+    /// `board.token_file` with mode 0600.
+    Set,
+    /// Report whether `board.token_file` holds a usable token, never the token.
+    Status,
+    /// Remove `board.token_file`.
+    Clear,
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]

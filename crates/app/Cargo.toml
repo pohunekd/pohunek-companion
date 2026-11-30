@@ -12,6 +12,7 @@ clap = { workspace = true }
 clap_complete = { workspace = true }
 slint = { workspace = true }
 pohunek-companion-core = { workspace = true }
+rustix = { workspace = true, features = ["termios"] }
 thiserror = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
