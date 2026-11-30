@@ -54,7 +54,7 @@ def hostile_text():
     head = ("<script>alert(1)</script><img src=x onerror=alert(2)> "
             "[open](javascript:alert(3)) <a href=\"javascript:alert(4)\">link</a> "
             "ctl:\u0000\u0007\u001b[31m\u0085\u009b end "
-            "bidi:‮exe.txt‬ ⁦iso⁩ ‏‎؜ ")
+            "bidi:\u202eexe.txt\u202c \u2066iso\u2069 \u200f\u200e\u061c ")
     return (head + "x" * HOSTILE_BODY_CHARS)[:HOSTILE_BODY_CHARS]
 
 
@@ -202,7 +202,9 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     def log_request(self, code="-", size="-"):
-        path = urlsplit(self.path).path if self.path else ""
+        # A request line rejected before parse_request runs leaves `path` unset.
+        raw_path = getattr(self, "path", "")
+        path = urlsplit(raw_path).path if raw_path else ""
         try:
             status = int(code)
         except (TypeError, ValueError):
@@ -237,7 +239,7 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(data)
 
     def has_unread_body(self):
-        if getattr(self, "body_read", False) or self.headers is None:
+        if getattr(self, "body_read", False) or getattr(self, "headers", None) is None:
             return False
         length = self.headers.get("Content-Length", "0").strip()
         return "Transfer-Encoding" in self.headers or length not in ("", "0")
@@ -290,7 +292,7 @@ class Handler(BaseHTTPRequestHandler):
         if cfg.mode == "slow":
             time.sleep(cfg.delay_ms / 1000)
         length = self.headers.get("Content-Length")
-        if length is None or not length.isdigit():
+        if length is None or not (length.isascii() and length.isdecimal()):
             return self.reply(411, {"error": "Content-Length required"})
         if int(length) > MAX_BODY_BYTES:
             self.close_connection = True
