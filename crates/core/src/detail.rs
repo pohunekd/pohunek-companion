@@ -8,7 +8,7 @@ use pohunek_client::protocol::SessionInfo;
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
-use crate::badge::{WorkFacts, is_format_char, sanitize};
+use crate::badge::{WorkFacts, is_invisible, sanitize};
 use crate::session::ProjectRef;
 
 /// One labelled, copyable value.
@@ -51,13 +51,16 @@ pub(crate) struct DetailSource<'a> {
 /// Local host value shown for a session of the local daemon.
 const LOCAL_HOST_NAME: &str = "local";
 
-/// Drops control and invisible format characters but keeps spaces, which
-/// are significant in paths.
+/// Drops every character that renders as nothing, as `sanitize` does, but
+/// keeps spaces, which are significant in paths.
 fn plain(value: &str) -> String {
-    value
-        .chars()
-        .filter(|c| !c.is_control() && !is_format_char(*c))
-        .collect()
+    let mut out = String::with_capacity(value.len());
+    for c in value.chars() {
+        if !is_invisible(c, out.chars().next_back()) {
+            out.push(c);
+        }
+    }
+    out
 }
 
 fn path_text(path: &Path) -> String {
@@ -236,10 +239,12 @@ mod tests {
     }
 
     #[test]
-    fn plain_keeps_spaces_and_drops_control_and_bidi_characters() {
+    fn plain_keeps_spaces_and_drops_every_invisible_character() {
         assert_eq!(
             plain("/tmp/a  b\n\u{202E}c\u{2066}d\u{200F}\u{7}"),
             "/tmp/a  bcd"
         );
+        assert_eq!(plain("a b\u{3164}\u{2800}c"), "a bc");
+        assert_eq!(plain("  x  "), "  x  ");
     }
 }

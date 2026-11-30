@@ -137,7 +137,7 @@ pub(crate) fn sanitize(value: &str) -> String {
 /// general category Cf, default-ignorable, or U+2800 BRAILLE PATTERN BLANK.
 /// The presentation selectors are kept when the character before them, the
 /// one already in the output, is an emoji.
-fn is_invisible(c: char, previous: Option<char>) -> bool {
+pub(crate) fn is_invisible(c: char, previous: Option<char>) -> bool {
     if c.is_control() || is_format_char(c) {
         return true;
     }
