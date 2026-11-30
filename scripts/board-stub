@@ -1,0 +1,430 @@
+#!/usr/bin/env python3
+"""Synthetic, loopback-only stub of the board's owner API v2 subset the companion uses.
+
+  scripts/board-stub --token-file PATH --log PATH [--bind ADDR] [--port N]
+                     [--mode ok|unauthorized|forbidden|version-mismatch|slow] [--delay-ms N]
+
+Serves GET /api/versions, GET /api/v2/collections/needs and
+POST /api/v2/questions/<id>/answer with made-up data only, kept in memory.
+Prints its base URL as the first stdout line. Every request needs
+`Authorization: Bearer <token>` with the token from --token-file; when that file
+does not exist, a random token is generated into it (mode 0600) and never printed.
+Each request is logged as one JSON line (time, method, path, status) to --log.
+"""
+
+import argparse
+import copy
+import datetime
+import hashlib
+import hmac
+import ipaddress
+import json
+import os
+import re
+import secrets
+import socket
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import urlsplit
+
+MODES = ("ok", "unauthorized", "forbidden", "version-mismatch", "slow")
+OWNER_RANGE = {"minimum": 2, "maximum": 2}
+MISMATCH_RANGE = {"minimum": 3, "maximum": 3}
+MAX_BODY_BYTES = 1 << 20
+HOSTILE_BODY_CHARS = 10_000
+ANSWER_PATH = re.compile(r"^/api/v2/questions/([^/]+)/answer$")
+QUESTION_ID = re.compile(r"^q-[0-9a-f]+$")
+
+
+def text_field(name, label, multiline, required, max_length):
+    return {"type": "text", "name": name, "label": label, "multiline": multiline,
+            "required": required, "maxLength": max_length}
+
+
+def choice_field(name, options, multiple, recommended, why):
+    return {"type": "choice", "name": name, "multiple": multiple, "required": True,
+            "recommended": recommended, "why": why,
+            "options": [{"value": v, "label": l, "note": n} for v, l, n in options]}
+
+
+def hostile_text():
+    # Markup, a javascript: link, C0/C1 controls and bidi overrides, padded to a fixed length.
+    head = ("<script>alert(1)</script><img src=x onerror=alert(2)> "
+            "[open](javascript:alert(3)) <a href=\"javascript:alert(4)\">link</a> "
+            "ctl:\u0000\u0007\u001b[31m\u0085\u009b end "
+            "bidi:\u202eexe.txt\u202c \u2066iso\u2069 \u200f\u200e\u061c ")
+    return (head + "x" * HOSTILE_BODY_CHARS)[:HOSTILE_BODY_CHARS]
+
+
+def synthetic_questions():
+    """(id, title, body, manager, session_name, grant_scope, grant_expires, fields) rows."""
+    q = []
+    q.append(("q-1a01", "Pick the rollout lane for the demo widget",
+              "The widget build is green. Choose a lane.", "mgr-alpha", "widget-worker",
+              None, None,
+              [choice_field("lane", [("canary", "Canary", "Small audience first"),
+                                     ("full", "Full", "Everyone at once"),
+                                     ("hold", "Hold", "Do not ship yet")],
+                            False, "canary", "Canary limits the blast radius.")]))
+    q.append(("q-1a02", "Confirm cleanup of the scratch branch",
+              "The scratch branch has no open work.", "mgr-alpha", "cleanup-worker",
+              None, None,
+              [{"type": "boolean", "name": "confirm", "label": "Delete the scratch branch",
+                "required": True}]))
+    q.append(("q-1a03", "Name for the sample dashboard",
+              "A short display name is needed.", "mgr-beta", "dash-worker", None, None,
+              [text_field("name", "Display name", False, True, 40)]))
+    q.append(("q-1a04", "Describe the expected report layout",
+              "Free text; a few lines are fine.", "mgr-beta", "report-worker", None, None,
+              [text_field("layout", "Layout description", True, True, 2000)]))
+    q.append(("q-1a05", "Retry budget for the fixture loader",
+              "How many retries before the loader gives up?", "mgr-gamma", "loader-worker",
+              None, None,
+              [{"type": "number", "name": "retries", "label": "Retries", "min": 0, "max": 10,
+                "required": True}]))
+    q.append(("q-1a06", "Which sample platforms to cover",
+              "Pick every platform the sample build should target.", "mgr-gamma",
+              "matrix-worker", None, None,
+              [choice_field("platforms", [("linux", "Linux", ""), ("macos", "macOS", ""),
+                                          ("wasm", "WebAssembly", "Experimental")],
+                            True, "linux", "Linux is the primary target.")]))
+    q.append(("q-1a07", "Allow the worker to push the demo branch",
+              "Approving grants push rights to the demo branch for one hour.", "mgr-delta",
+              "push-worker", "repo.push", "2030-01-01T12:00:00Z",
+              [{"type": "boolean", "name": "allow", "label": "Grant push access",
+                "required": True}]))
+    q.append(("q-1a08", hostile_text()[:200], hostile_text(), "mgr-epsilon",
+              "hostile-worker", None, None,
+              [text_field("reply", "Reply", False, False, 200)]))
+    return q
+
+
+def etag_of(value):
+    raw = json.dumps(value, sort_keys=True, separators=(",", ":")).encode()
+    return '"' + hashlib.sha256(raw).hexdigest()[:16] + '"'
+
+
+class Board:
+    """In-memory `needs` collection; every mutation holds `lock`."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.rev = 1
+        self.items = []
+        order = 0
+        for qid, title, body, manager, session, scope, expires, fields in synthetic_questions():
+            order += 10
+            question = {"id": qid, "title": title, "body": body, "status": "open",
+                        "manager": manager, "session_name": session, "grant_scope": scope,
+                        "grant_expires": expires, "created_at": "2026-01-01T09:00:00Z"}
+            item = {"type": "question", "id": qid, "order": order, "question": question,
+                    "schema": {"fields": fields}}
+            item["etag"] = etag_of(item)
+            self.items.append(item)
+        request = {"id": "r-2b01", "title": "Review the sample changelog draft",
+                   "status": "open", "manager": "mgr-alpha", "to_manager": "mgr-beta",
+                   "created_at": "2026-01-01T09:30:00Z"}
+        item = {"type": "request", "id": "r-2b01", "order": order + 10, "request": request}
+        item["etag"] = etag_of(item)
+        self.items.append(item)
+
+    def collection(self):
+        body = {"name": "needs", "rev": self.rev, "items": copy.deepcopy(self.items)}
+        body["etag"] = '"needs-%d"' % self.rev
+        return body
+
+    def find_question(self, qid):
+        for item in self.items:
+            if item["type"] == "question" and item["id"] == qid:
+                return item
+        return None
+
+
+def validate_values(fields, values):
+    """Returns an error message, or None when `values` satisfy the schema fields."""
+    if not isinstance(values, dict):
+        return "values must be an object"
+    known = {f["name"]: f for f in fields}
+    for name in values:
+        if name not in known:
+            return "unknown field: %s" % name
+    for name, field in known.items():
+        if name not in values:
+            if field.get("required"):
+                return "missing required field: %s" % name
+            continue
+        value, kind = values[name], field["type"]
+        if kind == "text":
+            if not isinstance(value, str):
+                return "%s must be a string" % name
+            if len(value) > field["maxLength"]:
+                return "%s is longer than %d characters" % (name, field["maxLength"])
+            if not field["multiline"] and ("\n" in value or "\r" in value):
+                return "%s must be a single line" % name
+            if field.get("required") and not value.strip():
+                return "%s must not be empty" % name
+        elif kind == "boolean":
+            if not isinstance(value, bool):
+                return "%s must be a boolean" % name
+        elif kind == "number":
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                return "%s must be a number" % name
+            if not field["min"] <= value <= field["max"]:
+                return "%s must be between %s and %s" % (name, field["min"], field["max"])
+        elif kind == "choice":
+            allowed = {o["value"] for o in field["options"]}
+            chosen = value if field["multiple"] else [value]
+            if not isinstance(chosen, list) or not chosen:
+                return "%s must be a non-empty list" % name
+            if len(set(map(str, chosen))) != len(chosen):
+                return "%s has duplicate options" % name
+            for v in chosen:
+                if not isinstance(v, str) or v not in allowed:
+                    return "%s has an unknown option" % name
+    return None
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "board-stub"
+    sys_version = ""
+    protocol_version = "HTTP/1.1"
+
+    def parse_request(self):
+        self.path = ""
+        self.headers = None
+        self.body_read = False
+        return super().parse_request()
+
+    def log_message(self, format, *args):
+        # Request lines go to the JSON log in log_request; stderr stays quiet.
+        pass
+
+    def log_request(self, code="-", size="-"):
+        # A request line rejected before parse_request runs leaves `path` unset.
+        raw_path = getattr(self, "path", "")
+        path = urlsplit(raw_path).path if raw_path else ""
+        try:
+            status = int(code)
+        except (TypeError, ValueError):
+            status = str(code)
+        line = json.dumps({"ts": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                           "method": self.command, "path": path, "status": status})
+        cfg = self.server.cfg
+        with cfg.log_lock:
+            cfg.log_file.write(line + "\n")
+            cfg.log_file.flush()
+
+    def send_error(self, code, message=None, explain=None):
+        # Malformed request lines and unsupported methods get a JSON body and a log line too.
+        self.close_connection = True
+        self.reply(code, {"error": message or "request rejected"})
+
+    def reply(self, status, body=None, headers=None):
+        data = b"" if body is None else json.dumps(body).encode()
+        self.send_response(status)
+        for key, value in (headers or {}).items():
+            self.send_header(key, value)
+        if self.has_unread_body():
+            # An unread request body would be parsed as the next request on this connection.
+            self.close_connection = True
+            self.send_header("Connection", "close")
+        if body is not None:
+            self.send_header("Content-Type", "application/json")
+        if status != 304:
+            self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        if data and self.command != "HEAD":
+            self.wfile.write(data)
+
+    def has_unread_body(self):
+        if getattr(self, "body_read", False) or getattr(self, "headers", None) is None:
+            return False
+        length = self.headers.get("Content-Length", "0").strip()
+        return "Transfer-Encoding" in self.headers or length not in ("", "0")
+
+    def authorized(self):
+        cfg = self.server.cfg
+        if cfg.mode == "unauthorized":
+            return False
+        header = self.headers.get("Authorization", "")
+        if not header.startswith("Bearer "):
+            return False
+        return hmac.compare_digest(header[len("Bearer "):].encode(), cfg.token.encode())
+
+    def deny(self):
+        self.reply(401, {"error": "missing or invalid bearer token"},
+                   {"WWW-Authenticate": "Bearer"})
+
+    def do_GET(self):
+        if not self.authorized():
+            return self.deny()
+        path = urlsplit(self.path).path
+        if path == "/api/versions":
+            mismatch = self.server.cfg.mode == "version-mismatch"
+            return self.reply(200, {"owner": dict(MISMATCH_RANGE if mismatch else OWNER_RANGE)})
+        if path == "/api/v2/collections/needs":
+            board = self.server.board
+            with board.lock:
+                body = board.collection()
+            etag = body["etag"]
+            tags = [t.strip() for t in self.headers.get("If-None-Match", "").split(",")]
+            if etag in tags or "W/" + etag in tags or "*" in tags:
+                return self.reply(304, None, {"ETag": etag})
+            return self.reply(200, body, {"ETag": etag})
+        if ANSWER_PATH.match(path):
+            return self.reply(405, {"error": "method not allowed"}, {"Allow": "POST"})
+        return self.reply(404, {"error": "not found"})
+
+    def do_POST(self):
+        if not self.authorized():
+            return self.deny()
+        path = urlsplit(self.path).path
+        match = ANSWER_PATH.match(path)
+        if not match:
+            if path in ("/api/versions", "/api/v2/collections/needs"):
+                return self.reply(405, {"error": "method not allowed"}, {"Allow": "GET"})
+            return self.reply(404, {"error": "not found"})
+        cfg = self.server.cfg
+        if cfg.mode == "forbidden":
+            return self.reply(403, {"error": "token lacks scope: answer"})
+        if cfg.mode == "slow":
+            time.sleep(cfg.delay_ms / 1000)
+        length = self.headers.get("Content-Length")
+        if length is None or not (length.isascii() and length.isdecimal()):
+            return self.reply(411, {"error": "Content-Length required"})
+        if int(length) > MAX_BODY_BYTES:
+            self.close_connection = True
+            return self.reply(413, {"error": "body too large"})
+        raw = self.rfile.read(int(length))
+        self.body_read = True
+        qid = match.group(1)
+        board = self.server.board
+        with board.lock:
+            item = board.find_question(qid) if QUESTION_ID.match(qid) else None
+            if item is None:
+                return self.reply(404, {"error": "unknown question"})
+            if_match = self.headers.get("If-Match")
+            if if_match is None:
+                return self.reply(428, {"error": "If-Match required"})
+            if if_match.strip() != item["etag"]:
+                return self.reply(412, {"error": "stale etag"}, {"ETag": item["etag"]})
+            try:
+                body = json.loads(raw)
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                return self.reply(400, {"error": "body is not valid JSON"})
+            if not isinstance(body, dict):
+                return self.reply(400, {"error": "body must be an object"})
+            note = body.get("note")
+            if note is not None and not isinstance(note, str):
+                return self.reply(400, {"error": "note must be a string"})
+            error = validate_values(item["schema"]["fields"], body.get("values"))
+            if error:
+                return self.reply(400, {"error": error})
+            board.items.remove(item)
+            board.rev += 1
+            answered = dict(item["question"], status="answered")
+            return self.reply(200, {"ok": answered, "rev": board.rev})
+
+    def do_PUT(self):
+        self.not_allowed()
+
+    def do_PATCH(self):
+        self.not_allowed()
+
+    def do_DELETE(self):
+        self.not_allowed()
+
+    def do_HEAD(self):
+        self.not_allowed()
+
+    def do_OPTIONS(self):
+        self.not_allowed()
+
+    def not_allowed(self):
+        if not self.authorized():
+            return self.deny()
+        self.reply(405, {"error": "method not allowed"})
+
+
+def load_token(path):
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError:
+        with open(path, encoding="utf-8") as handle:
+            token = handle.read().strip()
+        if not token or any(c.isspace() for c in token):
+            sys.exit("board-stub: token file %s is empty or holds whitespace" % path)
+        return token
+    token = "stub-" + secrets.token_urlsafe(32)
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        handle.write(token + "\n")
+    return token
+
+
+def loopback_address(value):
+    try:
+        address = ipaddress.ip_address(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError("%r is not an IP address (hostnames are refused)" % value)
+    if not address.is_loopback:
+        raise argparse.ArgumentTypeError("%s is not a loopback address" % value)
+    return address
+
+
+def parse_args(argv):
+    parser = argparse.ArgumentParser(prog="board-stub", description=__doc__.splitlines()[0])
+    parser.add_argument("--token-file", required=True,
+                        help="bearer token file; a random token is generated into it when absent")
+    parser.add_argument("--log", required=True, help="JSON-lines request log (appended)")
+    parser.add_argument("--bind", type=loopback_address, default=ipaddress.ip_address("127.0.0.1"),
+                        help="loopback IP literal to bind (default 127.0.0.1; ::1 also accepted)")
+    parser.add_argument("--port", type=int, default=0, help="TCP port (default: a free port)")
+    parser.add_argument("--mode", choices=MODES, default="ok")
+    parser.add_argument("--delay-ms", type=int, help="answer delay; required with --mode slow")
+    args = parser.parse_args(argv)
+    if not 0 <= args.port <= 65535:
+        parser.error("--port must be 0..65535")
+    if args.mode == "slow":
+        if args.delay_ms is None or args.delay_ms < 0:
+            parser.error("--mode slow needs --delay-ms N (N >= 0)")
+    elif args.delay_ms is not None:
+        parser.error("--delay-ms applies only to --mode slow")
+    return args
+
+
+class Config:
+    def __init__(self, args):
+        self.mode = args.mode
+        self.delay_ms = args.delay_ms or 0
+        self.token = load_token(args.token_file)
+        self.log_lock = threading.Lock()
+        self.log_file = open(args.log, "a", encoding="utf-8")
+
+
+def main(argv):
+    args = parse_args(argv)
+    cfg = Config(args)
+
+    class Server(ThreadingHTTPServer):
+        address_family = socket.AF_INET6 if args.bind.version == 6 else socket.AF_INET
+        daemon_threads = True
+
+    server = Server((str(args.bind), args.port), Handler)
+    server.cfg = cfg
+    server.board = Board()
+    host, port = server.server_address[:2]
+    shown = "[%s]" % host if args.bind.version == 6 else host
+    print("http://%s:%d" % (shown, port), flush=True)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+        cfg.log_file.close()
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])
