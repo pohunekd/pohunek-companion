@@ -391,7 +391,9 @@ and clipped to `setup.message_max_chars`, or "finished". `integration install`,
 in `SetupAction`. When the daemon answers, `LiveUpdate::Connected` closes the
 screen. After the first connection a later outage keeps the list and the
 status line, as before. A remote host that lists sessions keeps the list
-visible. Remote hosts never use this screen.
+visible. Remote hosts never use this screen. After a successful "Install
+Pohunek" or "Install service" the screen also offers the Manager kit panel
+(see "Installing the manager kit").
 
 ### Installing Pohunek
 
@@ -798,6 +800,44 @@ anything it cannot answer is opened on the board.
 - **CLI:** `pohunek-companion board needs` prints one line per row (id,
   `answerable` or `on board`, title) or the error, exiting 1 on an error;
   `--reads N` reads N times `board.poll_interval_secs` apart.
+
+### Installing the manager kit
+
+The manager kit (the board, its services and the manager plugin) is installed
+by the board's own command line, `hofmistr`, never by the companion directly.
+The "Manager kit" panel (`KitPanel`, `crates/app/src/kit.rs`, parsing and
+calls in `crates/core/src/kit.rs`) opens from the "Kit" chip in the window's
+top row and from the setup screen after a successful "Install Pohunek" or
+"Install service". It follows the setup screen's two-click pattern:
+
+- **Lookup:** opening the panel only looks the command up: `kit.bin` (default
+  `hofmistr`), an absolute path or a bare name on `PATH` and then in
+  `~/.local/bin`. Nothing runs. Without it the panel says where it looked;
+  installing the board command itself is not offered yet.
+- **Show plan:** runs `hofmistr setup plan --json`, which only reads the
+  machine, bounded by `setup.action_timeout_secs`. The panel lists every step
+  (its id, `to do`, `done` or `blocked`, what it does, and the programs it
+  runs) and the exact apply command. Run is enabled only when the plan says it
+  is ready and no step is blocked; a blocked step shows its reason.
+- **Run:** executes `hofmistr setup apply --yes --expect-plan <plan id>
+  --json` as one fixed argv, with the id of the plan on screen, bounded by
+  `setup.install_timeout_secs` (the apply can build from source; an expired
+  timeout kills the process group). The command refuses a plan id that no
+  longer matches the machine; the panel shows that refusal and asks for a new
+  plan. A step that became blocked shows the new plan with Run disabled.
+  Otherwise the panel shows each step's result (done, unchanged, skipped or
+  failed, with exit code, duration and the failure text) and what the command
+  rolled back or kept.
+- **Output:** hand-written serde types read only the fields the panel shows
+  and check the document's `schema` (`setup-plan.v1`, `setup-apply.v1`). A
+  plan id must be 64 lowercase hex characters before it reaches argv. Step
+  text, commands and errors are cleaned of control and bidi characters,
+  clipped to `setup.message_max_chars`, and shown as plain text; the listed
+  commands are never run by the companion. Output that does not parse is an
+  error with the command's own stderr, never a silent success.
+- **Version:** the kit is the release the installed board command pins; the
+  companion pins no kit version. The plan document carries no version field,
+  so the panel shows it only as the steps' own text states it.
 
 ## M0 spike result
 

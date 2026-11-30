@@ -14,6 +14,7 @@ mod confirm;
 mod desktop;
 mod detail;
 mod group_edit;
+mod kit;
 mod launch;
 mod logging;
 mod new_session;
@@ -1741,6 +1742,7 @@ fn run_sidebar() -> Result<(), slint::PlatformError> {
                 settings: Ok(config.attach()),
             };
             let setup = setup::Setup::new(&window, &config);
+            kit::Kit::new(&window, &config);
             follow_daemons(
                 window.as_weak(),
                 tray.as_weak(),

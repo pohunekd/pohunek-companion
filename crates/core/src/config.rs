@@ -51,6 +51,8 @@ pub enum ConfigError {
     ReleaseUrl { path: PathBuf, problem: String },
     #[error("invalid {path}: `pohunek_bin` must not be empty")]
     EmptyPohunekBin { path: PathBuf },
+    #[error("invalid {path}: `kit.bin` must not be empty")]
+    EmptyKitBin { path: PathBuf },
     #[error("invalid {path}: `layout.rules[{index}]` {problem}")]
     Rule {
         path: PathBuf,
@@ -96,6 +98,8 @@ pub struct Config {
     pub view: ViewConfig,
     /// `[setup]` table: how the setup screen runs the `pohunek` CLI.
     pub setup: SetupConfig,
+    /// `[kit]` table: the board command the Manager kit panel runs.
+    pub kit: KitConfig,
     /// `[new_session]` table: how the new-session dialog creates sessions.
     pub new_session: NewSessionConfig,
     /// `[[hosts]]`: remote Pohunek hosts whose sessions are listed next to the
@@ -159,6 +163,7 @@ impl Default for Config {
             layout: LayoutConfig::default(),
             view: ViewConfig::default(),
             setup: SetupConfig::default(),
+            kit: KitConfig::default(),
             new_session: NewSessionConfig::default(),
             hosts: Vec::new(),
             board: None,
@@ -623,6 +628,27 @@ impl SetupConfig {
     }
 }
 
+/// `[kit]` table. The panel's timeouts and message length come from
+/// `[setup]`: the plan from `setup.action_timeout_secs`, the install from
+/// `setup.install_timeout_secs`, text from `setup.message_max_chars`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct KitConfig {
+    /// `kit.bin`: the board's command line (`hofmistr`) that plans and
+    /// installs the manager kit, an absolute path or a bare name resolved on
+    /// `PATH` and then in `~/.local/bin`. Optional; default `hofmistr`.
+    /// Example: `bin = "/opt/hofmistr/bin/hofmistr"`.
+    pub bin: String,
+}
+
+impl Default for KitConfig {
+    fn default() -> Self {
+        Self {
+            bin: "hofmistr".to_owned(),
+        }
+    }
+}
+
 /// `[daemon]` table.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, default)]
@@ -914,6 +940,11 @@ impl Config {
         }
         if self.pohunek_bin.is_empty() {
             return Err(ConfigError::EmptyPohunekBin {
+                path: path.to_owned(),
+            });
+        }
+        if self.kit.bin.is_empty() {
+            return Err(ConfigError::EmptyKitBin {
                 path: path.to_owned(),
             });
         }

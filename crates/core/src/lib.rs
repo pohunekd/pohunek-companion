@@ -20,6 +20,7 @@ mod filter;
 mod group_key;
 mod group_write;
 mod install;
+mod kit;
 mod layout;
 mod lifecycle;
 mod live;
@@ -59,8 +60,8 @@ pub use board_token::{
     DeviceToken, TokenError, TokenFileError, TokenLocation, TokenStatus, TokenStoreError,
 };
 pub use config::{
-    BoardConfig, Config, ConfigError, DaemonConfig, HostConfig, LayoutConfig, NewSessionConfig,
-    PlacementRule, SetupConfig, TokenStoreKind, TrayConfig, ViewConfig,
+    BoardConfig, Config, ConfigError, DaemonConfig, HostConfig, KitConfig, LayoutConfig,
+    NewSessionConfig, PlacementRule, SetupConfig, TokenStoreKind, TrayConfig, ViewConfig,
 };
 pub use connect::host_naming_this_machine;
 pub use detail::{DetailField, DetailSection, SessionDetails};
@@ -84,6 +85,11 @@ pub use group_write::{
 pub use install::{
     Attestation, CLIENT_TAG, InstallPlan, Prepared, Release, Step, StepError, plan_for_host,
     prepare_release, run_brew_install, run_release_install,
+};
+pub use kit::{
+    ApplyOutcome, ApplyReport, ApplyStep, ApplyStepState, KitPlan, PlanId, PlanStep, PlanStepState,
+    apply_command_line, interpret_apply, kit_apply, kit_plan, locate_kit, parse_plan,
+    plan_command_line,
 };
 pub use layout::{
     CreateAndMoveError, GroupError, GroupOrigin, GroupPlacement, GroupSection, GroupSync, INBOX_ID,

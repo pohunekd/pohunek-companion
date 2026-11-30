@@ -60,6 +60,15 @@ impl SetupAction {
         }
     }
 
+    /// Whether the action installs Pohunek or its login service, after which
+    /// the setup screen offers the Manager kit.
+    pub fn installs_pohunek(self) -> bool {
+        match self {
+            Self::InstallRelease | Self::BrewInstall | Self::InstallService => true,
+            Self::StartService => false,
+        }
+    }
+
     /// The button label.
     pub fn label(self) -> &'static str {
         match self {
@@ -256,6 +265,17 @@ pub enum CallError {
 /// Where the CLI is: `program` as configured (`pohunek_bin`), then the usual
 /// install locations. `Err` carries `program` for the message.
 pub fn locate_cli(program: &str, login_shell_timeout: Duration) -> Result<PathBuf, String> {
+    locate_program(program, login_shell_timeout, &FALLBACK_DIRS)
+}
+
+/// Where `program` is: as given (an absolute path, or a bare name on `PATH`),
+/// then in `fallback` for a bare name; `~/` in `fallback` is the owner's home.
+/// `Err` carries `program` for the message.
+pub fn locate_program(
+    program: &str,
+    login_shell_timeout: Duration,
+    fallback: &[&str],
+) -> Result<PathBuf, String> {
     if let Ok(found) = resolve_program(program, login_shell_timeout) {
         return Ok(found);
     }
@@ -263,7 +283,7 @@ pub fn locate_cli(program: &str, login_shell_timeout: Duration) -> Result<PathBu
         return Err(program.to_owned());
     }
     let home = std::env::var_os("HOME");
-    let dirs: Vec<PathBuf> = FALLBACK_DIRS
+    let dirs: Vec<PathBuf> = fallback
         .iter()
         .filter_map(|dir| match dir.strip_prefix("~/") {
             Some(rest) => home
@@ -280,6 +300,8 @@ pub fn locate_cli(program: &str, login_shell_timeout: Duration) -> Result<PathBu
 #[derive(Debug)]
 pub(crate) struct Captured {
     pub(crate) success: bool,
+    /// The exit code; `None` when a signal ended the process.
+    pub(crate) code: Option<i32>,
     pub(crate) stdout: String,
     pub(crate) stderr: String,
 }
@@ -318,19 +340,30 @@ pub(crate) fn run(cli: &Path, args: &[&str], timeout: Duration) -> Result<Captur
                 }
                 let _ = child.wait();
                 return Err(format!(
-                    "`pohunek {}` did not finish within {} s",
-                    args.join(" "),
+                    "`{}` did not finish within {} s",
+                    std::iter::once(program_name(cli))
+                        .chain(args.iter().copied())
+                        .collect::<Vec<_>>()
+                        .join(" "),
                     timeout.as_secs()
                 ));
             }
-            Err(err) => return Err(format!("cannot wait for pohunek: {err}")),
+            Err(err) => return Err(format!("cannot wait for {}: {err}", program_name(cli))),
         }
     };
     Ok(Captured {
         success: status.success(),
+        code: status.code(),
         stdout: stdout.join().unwrap_or_default(),
         stderr: stderr.join().unwrap_or_default(),
     })
+}
+
+/// The file name of `cli`, for messages.
+fn program_name(cli: &Path) -> &str {
+    cli.file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("the command")
 }
 
 fn parse_envelope<T: for<'de> Deserialize<'de>>(

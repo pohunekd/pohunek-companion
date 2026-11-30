@@ -1329,10 +1329,13 @@ component SetupPanel inherits Rectangle {
     in property <string> progress;
     in property <string> result;
     in property <string> error;
+    // A Pohunek install succeeded: the Manager kit is offered next.
+    in property <bool> kit-offered;
     callback action();
     callback run();
     callback cancel();
     callback recheck();
+    callback kit();
 
     background: Theme.background;
     ScrollView {
@@ -1452,6 +1455,218 @@ component SetupPanel inherits Rectangle {
                     enabled: !root.busy;
                     clicked => { root.recheck(); }
                 }
+                if root.kit-offered: DialogButton {
+                    label: "Manager kit";
+                    accent: Theme.text;
+                    enabled: !root.busy;
+                    clicked => { root.kit(); }
+                }
+            }
+        }
+    }
+}
+
+export enum KitTone { neutral, good, bad }
+
+// One step of a kit plan or of an install result. The text comes from the
+// board command, cleaned and clipped; it is shown as plain text only.
+export struct KitStepData {
+    id: string,
+    state: string,
+    detail: string,
+    // The programs the step runs, one per line; empty for none.
+    commands: string,
+    tone: KitTone,
+}
+
+component KitStepRow inherits Rectangle {
+    in property <KitStepData> step;
+    background: Theme.background;
+    border-radius: Theme.row-radius;
+    step-column := VerticalLayout {
+        padding: Theme.row-padding;
+        spacing: Theme.row-spacing;
+        HorizontalLayout {
+            spacing: ConfirmTheme.spacing;
+            Text {
+                text: root.step.id;
+                color: Theme.text;
+                font-size: ConfirmTheme.body-font-size;
+                font-weight: 700;
+                horizontal-stretch: 1;
+                overflow: elide;
+            }
+            state-text := Text {
+                text: root.step.state;
+                color: root.step.tone == KitTone.good ? Theme.detail-copied : root.step.tone == KitTone.bad ? Theme.error : Theme.detail;
+                font-size: Theme.error-font-size;
+            }
+        }
+        if root.step.detail != "": Text {
+            text: root.step.detail;
+            color: Theme.detail;
+            font-size: Theme.error-font-size;
+            wrap: word-wrap;
+        }
+        if root.step.commands != "": Text {
+            text: root.step.commands;
+            color: Theme.detail;
+            font-size: Theme.detail-font-size;
+            font-family: "monospace";
+            wrap: char-wrap;
+        }
+    }
+}
+
+// The Manager kit panel, drawn over the window: the board command's plan on
+// the first click, its install on Run.
+component KitPanel inherits Rectangle {
+    in property <string> body;
+    in property <string> detail;
+    // The board command was found: Show plan is offered.
+    in property <bool> found;
+    // A plan is on screen.
+    in property <bool> confirming;
+    in property <string> plan-note;
+    // The exact install command Run executes.
+    in property <string> command;
+    in property <[KitStepData]> steps;
+    // False while a step is blocked or the plan is not ready.
+    in property <bool> can-run;
+    in property <bool> busy;
+    in property <string> progress;
+    in property <string> result;
+    in property <bool> result-ok;
+    in property <string> result-detail;
+    in property <[KitStepData]> result-steps;
+    in property <string> error;
+    callback plan();
+    callback run();
+    callback cancel();
+    callback recheck();
+    callback close();
+
+    background: Theme.background;
+    // Swallows pointer input so the list behind stays inert.
+    TouchArea {}
+    ScrollView {
+        VerticalLayout {
+            padding: Theme.window-padding;
+            padding-right: Theme.window-padding + Theme.scrollbar-gap;
+            spacing: ConfirmTheme.spacing;
+            alignment: start;
+            Text {
+                text: "Manager kit";
+                color: Theme.text;
+                font-size: ConfirmTheme.title-font-size;
+                font-weight: 700;
+            }
+            body-text := Text {
+                text: root.body;
+                color: Theme.text;
+                font-size: ConfirmTheme.body-font-size;
+                wrap: word-wrap;
+            }
+            if root.detail != "": detail-text := Text {
+                text: root.detail;
+                color: Theme.detail;
+                font-size: Theme.error-font-size;
+                wrap: word-wrap;
+            }
+            if root.confirming: plan-box := Rectangle {
+                background: ConfirmTheme.card-background;
+                border-radius: ConfirmTheme.card-radius;
+                border-width: Theme.confirm-border;
+                border-color: ConfirmTheme.card-border;
+                height: plan-column.preferred-height;
+                plan-column := VerticalLayout {
+                    padding: Theme.detail-card-padding;
+                    spacing: ConfirmTheme.spacing;
+                    plan-note-text := Text {
+                        text: root.plan-note;
+                        color: root.can-run ? Theme.text : Theme.error;
+                        font-size: ConfirmTheme.body-font-size;
+                        wrap: word-wrap;
+                    }
+                    for step in root.steps: KitStepRow {
+                        step: step;
+                    }
+                    Text {
+                        text: "This runs only after you press Run:";
+                        color: Theme.text;
+                        font-size: ConfirmTheme.body-font-size;
+                        wrap: word-wrap;
+                    }
+                    command-text := Text {
+                        text: root.command;
+                        color: Theme.text;
+                        font-size: Theme.detail-font-size;
+                        font-family: "monospace";
+                        wrap: char-wrap;
+                    }
+                    HorizontalLayout {
+                        spacing: ConfirmTheme.spacing;
+                        DialogButton {
+                            label: "Cancel";
+                            accent: Theme.text;
+                            enabled: !root.busy;
+                            clicked => { root.cancel(); }
+                        }
+                        DialogButton {
+                            label: root.busy ? "Working..." : "Run";
+                            accent: Theme.owner-working;
+                            enabled: root.can-run && !root.busy;
+                            clicked => { root.run(); }
+                        }
+                    }
+                }
+            }
+            if root.progress != "": progress-text := Text {
+                text: root.progress;
+                color: Theme.detail;
+                font-size: Theme.error-font-size;
+                wrap: char-wrap;
+            }
+            if root.result != "": result-text := Text {
+                text: root.result;
+                color: root.result-ok ? Theme.detail-copied : Theme.error;
+                font-size: ConfirmTheme.body-font-size;
+                wrap: word-wrap;
+            }
+            for step in root.result-steps: KitStepRow {
+                step: step;
+            }
+            if root.result-detail != "": result-detail-text := Text {
+                text: root.result-detail;
+                color: Theme.detail;
+                font-size: Theme.error-font-size;
+                wrap: word-wrap;
+            }
+            if root.error != "": error-text := Text {
+                text: root.error;
+                color: Theme.error;
+                font-size: Theme.error-font-size;
+                wrap: word-wrap;
+            }
+            HorizontalLayout {
+                spacing: ConfirmTheme.spacing;
+                if root.found && !root.confirming: DialogButton {
+                    label: "Show plan";
+                    accent: Theme.owner-working;
+                    enabled: !root.busy;
+                    clicked => { root.plan(); }
+                }
+                if !root.found: DialogButton {
+                    label: "Check again";
+                    accent: Theme.text;
+                    enabled: !root.busy;
+                    clicked => { root.recheck(); }
+                }
+                DialogButton {
+                    label: "Close";
+                    accent: Theme.text;
+                    clicked => { root.close(); }
+                }
             }
         }
     }
@@ -1483,6 +1698,30 @@ export component AppWindow inherits Window {
     callback setup-run();
     callback setup-cancel();
     callback setup-recheck();
+    // A Pohunek install from the setup screen succeeded: it offers the kit.
+    in property <bool> setup-kit-offered;
+    in property <bool> kit-open;
+    in property <string> kit-body;
+    in property <string> kit-detail;
+    in property <bool> kit-found;
+    in property <bool> kit-confirming;
+    in property <string> kit-plan-note;
+    in property <string> kit-command;
+    in property <[KitStepData]> kit-steps;
+    in property <bool> kit-can-run;
+    in property <bool> kit-busy;
+    in property <string> kit-progress;
+    in property <string> kit-result;
+    in property <bool> kit-result-ok;
+    in property <string> kit-result-detail;
+    in property <[KitStepData]> kit-result-steps;
+    in property <string> kit-error;
+    callback kit-show();
+    callback kit-close();
+    callback kit-plan();
+    callback kit-run();
+    callback kit-cancel();
+    callback kit-recheck();
 
     // The owner's groups in order, each with its sessions in order.
     in property <[GroupData]> groups;
@@ -1708,6 +1947,25 @@ export component AppWindow inherits Window {
                             activated => { root.host-selected(root.host-keys[index]); }
                         }
                     }
+                }
+            }
+            kit-button := Rectangle {
+                width: kit-label.preferred-width + 2 * Theme.chip-padding;
+                height: Theme.chip-height;
+                border-radius: Theme.chip-radius;
+                background: kit-touch.has-hover ? Theme.chip-hover-background : Theme.chip-background;
+                kit-label := Text {
+                    text: "Kit";
+                    font-size: Theme.chip-font-size;
+                    color: Theme.detail;
+                    vertical-alignment: center;
+                    horizontal-alignment: center;
+                }
+                kit-touch := TouchArea {
+                    mouse-cursor: pointer;
+                    accessible-role: button;
+                    accessible-label: "Manager kit";
+                    clicked => { root.kit-show(); }
                 }
             }
         }
@@ -2051,6 +2309,32 @@ export component AppWindow inherits Window {
         run => { root.setup-run(); }
         cancel => { root.setup-cancel(); }
         recheck => { root.setup-recheck(); }
+        kit-offered: root.setup-kit-offered;
+        kit => { root.kit-show(); }
+    }
+    if root.kit-open: kit-panel := KitPanel {
+        width: root.width;
+        height: root.height;
+        body: root.kit-body;
+        detail: root.kit-detail;
+        found: root.kit-found;
+        confirming: root.kit-confirming;
+        plan-note: root.kit-plan-note;
+        command: root.kit-command;
+        steps: root.kit-steps;
+        can-run: root.kit-can-run;
+        busy: root.kit-busy;
+        progress: root.kit-progress;
+        result: root.kit-result;
+        result-ok: root.kit-result-ok;
+        result-detail: root.kit-result-detail;
+        result-steps: root.kit-result-steps;
+        error: root.kit-error;
+        plan => { root.kit-plan(); }
+        run => { root.kit-run(); }
+        cancel => { root.kit-cancel(); }
+        recheck => { root.kit-recheck(); }
+        close => { root.kit-close(); }
     }
     if root.detail-open: detail-modal := DetailModal {
         width: root.width;

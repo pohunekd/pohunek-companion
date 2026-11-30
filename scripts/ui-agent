@@ -8,9 +8,11 @@
 # contain the server.
 #
 #   scripts/ui-agent start [--port N] [--windowed] [--owner-daemon] [--sessions N] [--showcase] [--sub-sessions] [--profile-options]
-#                          [--setup cli-missing|not-installed|not-running|version-mismatch|install|install-tampered]
-#                          [--remote-host DEST [--remote-port N]] [--board [MODE]] [-- APP_ARGS...]
+#                          [--setup cli-missing|not-installed|not-running|service-missing|version-mismatch|install|install-tampered]
+#                          [--remote-host DEST [--remote-port N]] [--board [MODE]]
+#                          [--kit ready|blocked|plan-changed|apply-failed|missing] [-- APP_ARGS...]
 #                                                    build, run, print endpoint
+#   scripts/ui-agent kit-log                         print the calls of the synthetic board command
 #   scripts/ui-agent board-needs [ARGS...]           `pohunek-companion board needs` with the isolated config
 #   scripts/ui-agent board-log                       print the board stub's request log
 #   scripts/ui-agent board-restart [MODE]            restart the board stub in MODE (default ok), same port and token
@@ -68,7 +70,9 @@
 # command can reach a real service): `cli-missing` points `pohunek_bin` at a
 # path that does not exist, `not-installed` uses the real CLI against the empty
 # isolated config, `not-running` uses a synthetic CLI script that reports an
-# installed, stopped service (its calls are logged to `$iso/setup-cli.log`), and
+# installed, stopped service (its calls are logged to `$iso/setup-cli.log`),
+# `service-missing` uses the same script reporting no service, whose install
+# only logs (after it the screen offers the Manager kit), and
 # `version-mismatch` serves a socket that answers every request with
 # `version_mismatch`. `install` is the missing-CLI screen with the Install
 # button wired to the real release download (GitHub over HTTPS); in the
@@ -89,6 +93,13 @@
 # `[board]` section with that URL and token file into the isolated
 # companion.toml. No other token file and no keyring is read or written. It
 # needs the isolated daemon, so it is refused with `--owner-daemon` and `--setup`.
+# Every run sets `kit.bin` (the Manager kit panel's board command) to a path in
+# its own directory, never a real board command: by default one that does not
+# exist; `--kit STATE` writes a synthetic `hofmistr` script there (see
+# `write_kit_stub`) that prints a made-up plan and a made-up `setup apply`
+# result (ready, blocked, plan-changed, apply-failed; `missing` keeps the path
+# that does not exist) and logs every call to `$iso/kit-cli.log` (`kit-log`).
+# It needs an isolated directory: the isolated daemon or `--setup`.
 #
 # Overrides: POHUNEK_CLI (the pohunek CLI, default `pohunek` on PATH) and
 # POHUNEKD (the daemon binary, default: next to the CLI, then
@@ -627,9 +638,9 @@ start_setup_dir() {
         install) ;;
         install-tampered) start_tampered_mirror "$iso" ||
             { stop >/dev/null 2>&1 || true; die "cannot start the tampered mirror"; } ;;
-        not-running)
+        not-running | service-missing)
             cli_path=$iso/bin/pohunek
-            write_setup_cli_stub "$cli_path" "$iso/setup-cli.log"
+            write_setup_cli_stub "$cli_path" "$iso/setup-cli.log" "$mode"
             ;;
         not-installed | version-mismatch)
             # HOME and the bus address isolate systemd only; launchd would
@@ -688,11 +699,15 @@ start_tampered_mirror() {
     echo "http://127.0.0.1:$port" >"$iso/mirror-url"
 }
 
-# A shell script standing in for `pohunek` in the `not-running` state: an
-# installed service whose daemon is stopped, a passing check, and a start that
-# only logs. It touches nothing.
+# A shell script standing in for `pohunek` in the `not-running` state (an
+# installed service whose daemon is stopped) and the `service-missing` state
+# (no service installed): a passing check, and a start or install that only
+# logs. It touches nothing.
 write_setup_cli_stub() {
-    local path=$1 log=$2
+    local path=$1 log=$2 status
+    status='{"installed":true,"daemon":{"service_id":"pohunek-demo-daemon.service","state":"stopped"},"pending_transaction":null,"transaction_in_progress":false}'
+    [ "${3:-}" != service-missing ] ||
+        status='{"installed":false,"daemon":null,"pending_transaction":null,"transaction_in_progress":false}'
     cat >"$path" <<STUB
 #!/bin/sh
 echo "\$*" >>"$log"
@@ -701,8 +716,9 @@ envelope() {
 }
 case "\$*" in
     "service status --json")
-        envelope '{"installed":true,"daemon":{"service_id":"pohunek-demo-daemon.service","state":"stopped"},"pending_transaction":null,"transaction_in_progress":false}'
+        envelope '$status'
         ;;
+    "service install --json") envelope '{}' ;;
     "service --help")
         printf 'Commands:\n  install  Install the daemon\n  start    Start the installed daemon\n  status   Show the daemon job\n\nOptions:\n  -h, --help\n'
         ;;
@@ -710,6 +726,63 @@ case "\$*" in
         envelope '{"operation":"start","version":"0.35.2","prefix":"/home/demo/.local","namespace":"demo","config_path":"/home/demo/.config/pohunek/service.toml","warnings":[]}'
         ;;
     "service start --json") envelope '{}' ;;
+    *) echo "unexpected call: \$*" >&2; exit 2 ;;
+esac
+STUB
+    chmod 700 "$path"
+}
+
+# A shell script standing in for the board's command line (`hofmistr`) for
+# the Manager kit panel: a made-up plan for `setup plan --json` and a made-up
+# result for `setup apply` of that plan, chosen by STATE (ready, blocked,
+# plan-changed, apply-failed). Every call is logged; it touches nothing.
+write_kit_stub() {
+    local path=$1 log=$2 state=$3
+    cat >"$path" <<STUB
+#!/bin/sh
+echo "\$*" >>"$log"
+state=$state
+id=5eed00c0ffee0000000000000000000000000000000000000000000000a11ce5
+plan() {
+    services='{"id":"services","state":"todo","detail":"Install and start the board services as user units.","commands":[["systemctl","--user","enable","--now","demo-board.service"]]}'
+    ready=true
+    if [ "\$state" = blocked ]; then
+        services='{"id":"services","state":"blocked","detail":"No user service manager answered (systemctl --user is not reachable).","commands":[]}'
+        ready=false
+    fi
+    printf '{"schema":"setup-plan.v1","platform":"linux","plan_id":"%s","ready":%s,"steps":[' "\$id" "\$ready"
+    printf '{"id":"config","state":"todo","detail":"Write the default host configuration to ~/.config/demo-board/host.toml.","commands":[]},'
+    printf '{"id":"pohunek","state":"done","detail":"Pohunek is installed and its daemon answers.","commands":[]},'
+    printf '{"id":"source","state":"todo","detail":"Fetch the pinned kit release v1.4.0 into ~/.local/share/demo-board/releases.","commands":[["git","clone","--depth","1","--branch","v1.4.0","https://example.invalid/demo-kit.git"]]},'
+    printf '{"id":"artifacts","state":"todo","detail":"Install the prebuilt files of release v1.4.0 for x86_64-unknown-linux-gnu.","commands":[]},'
+    printf '{"id":"plugin","state":"todo","detail":"Register the manager plugin.","commands":[["demo-agent","plugin","install","manager@demo-kit"]]},'
+    printf '%s,' "\$services"
+    printf '{"id":"health","state":"todo","detail":"Wait until the board answers on 127.0.0.1.","commands":[]}]}\n'
+}
+progress() {
+    printf '{"schema":"setup-progress.v1","step":"%s","event":"end","state":"%s"}\n' "\$1" "\$2"
+}
+case "\$*" in
+    "setup plan --json") plan ;;
+    "setup apply --yes --expect-plan \$id --json")
+        case \$state in
+            ready)
+                for step in config source artifacts plugin services health; do progress "\$step" done; done
+                printf '{"schema":"setup-apply.v1","platform":"linux","ok":true,"steps":[{"id":"config","state":"done","duration_ms":12},{"id":"pohunek","state":"unchanged"},{"id":"source","state":"done","duration_ms":4200},{"id":"artifacts","state":"done","duration_ms":1800},{"id":"plugin","state":"done","duration_ms":900},{"id":"services","state":"done","duration_ms":2300},{"id":"health","state":"done","duration_ms":3100}],"rolled_back":[],"rollback_failed":[],"not_rolled_back":[]}\n'
+                ;;
+            apply-failed)
+                for step in config source artifacts plugin services; do progress "\$step" done; done
+                progress health failed
+                printf '{"schema":"setup-apply.v1","platform":"linux","ok":false,"steps":[{"id":"config","state":"done","duration_ms":12},{"id":"pohunek","state":"unchanged"},{"id":"source","state":"done","duration_ms":4200},{"id":"artifacts","state":"done","duration_ms":1800},{"id":"plugin","state":"done","duration_ms":900},{"id":"services","state":"done","duration_ms":2300},{"id":"health","state":"failed","exit_code":1,"duration_ms":30000,"detail":"The board did not answer within 30 s."}],"rolled_back":["demo-board.service"],"rollback_failed":[],"not_rolled_back":["config","artifacts","plugin"]}\n'
+                exit 1
+                ;;
+            plan-changed)
+                printf '{"schema":"setup-apply.v1","platform":"linux","ok":false,"refused":"plan_changed","expected_plan_id":"%s","plan_id":"0dd5eed000000000000000000000000000000000000000000000000000c0ffee","steps":[],"rolled_back":[],"rollback_failed":[],"not_rolled_back":[]}\n' "\$id"
+                exit 4
+                ;;
+            *) plan; exit 3 ;;
+        esac
+        ;;
     *) echo "unexpected call: \$*" >&2; exit 2 ;;
 esac
 STUB
@@ -1393,7 +1466,7 @@ board_cli() {
 
 start() {
     local port="" windowed=0 isolated=1 sessions=0 remote_host="" remote_port="" showcase=0 setup_state="" sub=0 profile_opts=0
-    local board_mode=""
+    local board_mode="" kit_state=""
     local -a app_args=()
     while [ $# -gt 0 ]; do
         case $1 in
@@ -1422,8 +1495,16 @@ start() {
             --setup)
                 setup_state=${2:?--setup needs a state}
                 case $setup_state in
-                    cli-missing | not-installed | not-running | version-mismatch | install | install-tampered) ;;
-                    *) die "--setup must be cli-missing, not-installed, not-running, version-mismatch, install or install-tampered" ;;
+                    cli-missing | not-installed | not-running | service-missing | version-mismatch | install | install-tampered) ;;
+                    *) die "--setup must be cli-missing, not-installed, not-running, service-missing, version-mismatch, install or install-tampered" ;;
+                esac
+                shift 2
+                ;;
+            --kit)
+                kit_state=${2:?--kit needs a state}
+                case $kit_state in
+                    ready | blocked | plan-changed | apply-failed | missing) ;;
+                    *) die "--kit must be ready, blocked, plan-changed, apply-failed or missing" ;;
                 esac
                 shift 2
                 ;;
@@ -1463,6 +1544,11 @@ start() {
     # would reach the owner's OS keyring.
     [[ ${UI_AGENT_CONFIG_EXTRA:-} != *token_store* ]] ||
         die "UI_AGENT_CONFIG_EXTRA sets board.token_store; ui-agent runs keep the board token in board.token_file"
+    [ -z "$kit_state" ] || [ "$isolated" -eq 1 ] || die "--kit needs the isolated daemon or --setup"
+    # `kit.bin` always points into the run's own directory, so no real board
+    # command on PATH or in ~/.local/bin can be run from the Manager kit panel.
+    [[ ! ${UI_AGENT_CONFIG_EXTRA:-} =~ (^|[^A-Za-z0-9_])kit([[:space:]]*[].=]) ]] ||
+        die "UI_AGENT_CONFIG_EXTRA sets the kit table; ui-agent runs choose kit.bin themselves (see --kit)"
     local board_delay=""
     [ "$board_mode" != slow ] || board_delay=$(board_delay_ms)
     need python3
@@ -1529,6 +1615,19 @@ start() {
         printf '\n[[hosts]]\ntarget = "%s"\nlabel = "remote"\n' "$(cat "$remote_route_file")" \
             >>"$config_dir/companion.toml"
     fi
+    # The Manager kit panel's board command: the synthetic one of `--kit`, or
+    # a path that does not exist.
+    local kit_bin="$state/hofmistr-missing"
+    [ -z "$iso" ] || kit_bin="$iso/bin/hofmistr-missing"
+    case $kit_state in
+        '' | missing) ;;
+        *)
+            kit_bin=$iso/bin/hofmistr
+            write_kit_stub "$kit_bin" "$iso/kit-cli.log" "$kit_state" ||
+                { stop >/dev/null 2>&1 || true; die "cannot write the kit stub"; }
+            ;;
+    esac
+    printf '\n[kit]\nbin = "%s"\n' "$kit_bin" >>"$config_dir/companion.toml"
     # Last, so no root key of UI_AGENT_CONFIG_EXTRA lands inside the section.
     if [ -n "$board_mode" ]; then
         printf '\n[board]\nurl = "%s"\nname = "stub"\ntoken_file = "%s"\n' \
@@ -1757,6 +1856,13 @@ case $cmd in
         board_log_dir=$(board_dir)
         [ -s "$board_log_dir/requests.log" ] || die "the board stub has logged no request yet"
         cat "$board_log_dir/requests.log"
+        ;;
+    kit-log)
+        [ $# -eq 0 ] || die "kit-log takes no arguments"
+        [ -f "$iso_file" ] || die "no isolated run; start one with: scripts/ui-agent start --kit STATE"
+        kit_log=$(cat "$iso_file")/kit-cli.log
+        [ -s "$kit_log" ] || die "the synthetic board command has logged no call yet"
+        cat "$kit_log"
         ;;
     board-needs) board_cli needs "$@" ;;
     board-restart) board_restart "$@" ;;

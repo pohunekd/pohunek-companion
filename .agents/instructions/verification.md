@@ -209,6 +209,20 @@ show the owner's real sessions (names, ids, working directories, Work links).
 
   `restart` keeps the stub; `stop` stops it and deletes its directory with the
   token file.
+- Every ui-agent run sets `kit.bin` (the Manager kit panel's board command) to
+  a path in its own directory, so no real `hofmistr` on `PATH` or in
+  `~/.local/bin` can run; `start` refuses a `UI_AGENT_CONFIG_EXTRA` that sets
+  the `kit` table. By default that path does not exist. `scripts/ui-agent
+  start --kit STATE` writes a synthetic `hofmistr` script there instead (it
+  needs the isolated daemon or `--setup`): `ready` prints a made-up ready plan
+  and a successful apply, `blocked` a plan with a blocked step, `plan-changed`
+  an apply refused because the plan changed, `apply-failed` an apply whose
+  last step fails with a rollback; `missing` keeps the path that does not
+  exist. The script logs every call; `scripts/ui-agent kit-log` prints them,
+  which shows that nothing but `setup plan --json` ran before Run. Never run
+  a real `hofmistr setup plan` or `setup apply` from an agent. The panel opens
+  with `AppWindow::kit-touch`; its buttons are `DialogButton::touch` (Show
+  plan or Check again, then Close; while a plan shows: Cancel, Run, Close).
 - `scripts/capture-screenshots` regenerates the published set
   (`docs/screenshots/*.png` and `manifest.json`, the file pohunek.dev reads) from
   isolated ui-agent runs at 2x; one file per shot in `scripts/screenshots/`. Run
@@ -262,7 +276,9 @@ show the owner's real sessions (names, ids, working directories, Work links).
   which the screen shows). `not-running` runs a synthetic CLI script that
   reports an installed, stopped service, passes the check and only logs its
   calls to `<iso>/setup-cli.log`, which proves that nothing ran before the
-  confirmation. `version-mismatch` serves a socket that answers every request
+  confirmation. `service-missing` runs the same script reporting no installed
+  service; its `service install` only logs, after which the screen offers the
+  Manager kit. `version-mismatch` serves a socket that answers every request
   with `version_mismatch` (a real older daemon is not at hand). The setup
   buttons are the `DialogButton::touch` elements of `SetupPanel`: index 0 is the
   action, then Check again; while a confirmation shows, 0 is Cancel and 1 is

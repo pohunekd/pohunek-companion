@@ -53,6 +53,8 @@ struct Inner {
     /// The step an install is on; empty when idle.
     progress: String,
     start_supported: Option<(PathBuf, bool)>,
+    /// A Pohunek or service install succeeded: the Manager kit is offered.
+    kit_offered: bool,
 }
 
 /// What Run executes.
@@ -143,6 +145,7 @@ impl Setup {
             window.set_setup_progress(view.progress.into());
             window.set_setup_result(view.result.into());
             window.set_setup_error(view.error.into());
+            window.set_setup_kit_offered(view.kit_offered);
         }) {
             warn!(error = %err, "deliver the setup screen to the UI");
         }
@@ -416,6 +419,7 @@ impl Setup {
                     Ok(done) => {
                         inner.result = format!("{done} Waiting for the daemon.");
                         inner.error.clear();
+                        inner.kit_offered |= action.installs_pohunek();
                     }
                     Err(err) => {
                         inner.result.clear();
@@ -447,6 +451,7 @@ struct View {
     progress: String,
     result: String,
     error: String,
+    kit_offered: bool,
 }
 
 impl View {
@@ -465,6 +470,7 @@ impl View {
             progress: inner.progress.clone(),
             result: inner.result.clone(),
             error: inner.error.clone(),
+            kit_offered: inner.kit_offered,
         };
         let Some(state) = inner
             .state
