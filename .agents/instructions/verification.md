@@ -335,7 +335,11 @@ checkout.
   job filter). Add a path there when a new file holds platform-specific code.
 - Workflows install apt packages only through `scripts/apt-install`, which retries past a short archive or DNS outage; its tunables live in the workflow `env:` block.
 - A newer push cancels the previous run of the same PR.
-- The aggregate `ci` check is the only required status check.
+- The aggregate `ci` check is the only required status check. It names each
+  job that did not succeed. A job that GitHub abandoned (no hosted runner took
+  it within GitHub's 15-minute acquire window, so it has no log; seen on
+  `macos-15` under macOS arm64 capacity limits) is reported as such: re-run the
+  failed jobs instead of debugging the change.
 
 Keep CI fast: before adding a job or a step, measure its cost on a PR run and
 state it in the PR. A slow or flaky CI is a bug: file it.
