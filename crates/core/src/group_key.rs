@@ -19,7 +19,7 @@ pub enum GroupNameProblem {
     Empty,
     #[error("the name is longer than the configured limit")]
     TooLong,
-    #[error("the name contains a control or bidirectional-format character")]
+    #[error("the name contains a control or invisible format character")]
     ControlCharacter,
 }
 
@@ -35,7 +35,7 @@ impl GroupNameProblem {
 }
 
 /// Trims `raw` and refuses it when it is empty, longer than `max_bytes` UTF-8
-/// bytes, or holds a control or bidirectional-format character.
+/// bytes, or holds a control or invisible format character.
 pub fn check_group_name(raw: &str, max_bytes: usize) -> Result<&str, GroupNameProblem> {
     let name = raw.trim();
     if name.is_empty() {

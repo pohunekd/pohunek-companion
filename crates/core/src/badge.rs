@@ -1,5 +1,8 @@
 use std::collections::BTreeMap;
 
+use icu_properties::CodePointMapData;
+use icu_properties::props::GeneralCategory;
+
 const WORK_PREFIX: &str = "work.link.";
 const LEGACY_PREFIX: &str = "link.";
 const ROLE_KEY: &str = "work.role";
@@ -101,7 +104,7 @@ fn abbreviate_kind(kind: &str) -> Option<String> {
     }
 }
 
-/// Drops control and bidirectional-format characters from untrusted metadata,
+/// Drops control and invisible format characters from untrusted metadata,
 /// turns whitespace into single spaces, and trims the ends.
 pub(crate) fn sanitize(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
@@ -117,8 +120,10 @@ pub(crate) fn sanitize(value: &str) -> String {
     out.trim_end().to_owned()
 }
 
+/// Whether `c` is in the Unicode general category Cf (format): bidi controls,
+/// zero-width characters, the soft hyphen, tag characters and the like.
 pub(crate) fn is_format_char(c: char) -> bool {
-    matches!(c, '\u{061C}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}')
+    CodePointMapData::<GeneralCategory>::new().get(c) == GeneralCategory::Format
 }
 
 /// Clips `text` to at most `max_chars` characters, ending with an ellipsis
@@ -219,5 +224,14 @@ mod tests {
         .unwrap();
         assert_eq!(badge.link, "weird A BC");
         assert_eq!(clip_display("abcdef", 4), "abc…");
+    }
+
+    #[test]
+    fn sanitize_drops_every_invisible_format_character() {
+        assert_eq!(sanitize("ab\u{E0041}\u{00AD}cd"), "abcd");
+        assert_eq!(
+            sanitize("a\u{0600}\u{180E}\u{2064}\u{FFF9}\u{1D173}\u{E0001}\u{E007F}b"),
+            "ab"
+        );
     }
 }

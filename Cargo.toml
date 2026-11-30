@@ -56,6 +56,9 @@ sha2 = "0.10"
 keyring-core = "1"
 zbus-secret-service-keyring-store = { version = "1", features = ["rt-async-io-crypto-rust"] }
 apple-native-keyring-store = { version = "1", features = ["keychain"] }
+# Unicode general category lookup for sanitizing untrusted text. Already in
+# the tree through Slint (parley, idna), so it adds no crate to the build.
+icu_properties = { version = "2.3", default-features = false, features = ["compiled_data"] }
 
 [workspace.lints.rust]
 # `deny`, not `forbid`: Slint-generated code carries its own allow attributes.
