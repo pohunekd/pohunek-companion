@@ -3724,6 +3724,7 @@ version = "0.1.10"
 dependencies = [
  "apple-native-keyring-store",
  "flate2",
+ "icu_properties",
  "keyring-core",
  "pohunek-assistant",
  "pohunek-client",
