@@ -1,0 +1,2 @@
+{"timestamp":"2026-11-30T20:39:17.457438Z","level":"INFO","fields":{"message":"open","kind":"board","target":"http://127.0.0.1:35371/#question=q-1a01","program":"/usr/bin/true","outcome":"launched"},"target":"pohunek_companion_core::open"}
+stub: http://127.0.0.1:35371

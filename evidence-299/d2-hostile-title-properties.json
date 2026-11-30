@@ -1,0 +1,19 @@
+{
+  "absolutePosition": {
+    "x": 16.0,
+    "y": 544.5
+  },
+  "accessibleLabel": "<script>alert(1)</script><img src=x onerror=alert(2)> [open](javascript:alert(3)) <a href=\"javascript:alert(4)\">link</a> ctl:[31m end bidi:exe.txt iso xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+  "accessibleRole": "Text",
+  "computedOpacity": 1.0,
+  "size": {
+    "height": 14.0,
+    "width": 274.0
+  },
+  "typeNamesAndIds": [
+    {
+      "id": "BoardRow::title-text",
+      "typeName": "Text"
+    }
+  ]
+}
