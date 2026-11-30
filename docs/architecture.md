@@ -796,6 +796,25 @@ anything it cannot answer is opened on the board.
   `boolean`, or a `text` with `multiline: false`. A field type or item type
   the client does not know, or a missing flag, makes the row "open on the
   board".
+- **Sidebar section:** a "Board <name>" section follows the sessions' Needs
+  you section (and leads the list while no session needs the owner); its
+  collapsed state is `board_collapsed` in `layout.toml`, one state for every
+  view. A worker thread (`crates/app/src/board_section.rs`) reads the list
+  every `board.poll_interval_secs`; the UI thread never waits on the board.
+  The token is read from its store on the first read and again after a 401
+  or 403, so `board token set` takes effect without a restart. A row shows the
+  title and the manager (or the item kind) as plain `Text` through
+  `inert_line` (`crates/core/src/board_view.rs`), marks rows the companion
+  cannot answer with "answer on board", and ends with "N more on the board"
+  past `board.needs_max_items`. A click, the hover icon, or the context menu
+  opens the item through `open_command`: a question opens
+  `<board.url>/#question=<id>` after `^q-[0-9a-f]+$`; the board has no deep
+  link for a request, so a request whose id matches `^r-[0-9a-f]+$` opens
+  `<board.url>/`; any other row offers no open action. The open log line
+  carries this target. A problem (no token, token store error, 401, 403,
+  unreachable with the reason, version mismatch with both ranges, protocol
+  error) is a line in the window's status area (`AppWindow::board-status-text`),
+  and the last rows stay, dimmed and without actions, until a read succeeds.
 - **CLI:** `pohunek-companion board needs` prints one line per row (id,
   `answerable` or `on board`, title) or the error, exiting 1 on an error;
   `--reads N` reads N times `board.poll_interval_secs` apart.

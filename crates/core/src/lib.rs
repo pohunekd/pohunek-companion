@@ -11,6 +11,7 @@ mod board_client;
 mod board_keyring;
 mod board_needs;
 mod board_token;
+mod board_view;
 mod config;
 mod connect;
 mod detail;
@@ -58,6 +59,9 @@ pub use board_needs::{
 pub use board_token::{
     DeviceToken, TokenError, TokenFileError, TokenLocation, TokenStatus, TokenStoreError,
 };
+pub use board_view::{
+    BoardProblem, BoardRowView, BoardSectionView, board_status_line, is_request_id, open_target,
+};
 pub use config::{
     BoardConfig, Config, ConfigError, DaemonConfig, HostConfig, LayoutConfig, NewSessionConfig,
     PlacementRule, SetupConfig, TokenStoreKind, TrayConfig, ViewConfig,
@@ -104,6 +108,7 @@ pub use new_session::{
 };
 pub use open::{
     OpenConfig, OpenKind, OpenTargets, OpenTemplate, default_open_template, is_openable_url, open,
+    open_board_page,
 };
 pub use owner_state::{OwnerState, derive};
 pub use pohunek_client::LOCAL_HOST;

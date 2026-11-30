@@ -154,6 +154,10 @@ pub struct Layout {
     /// groups keeps its state on the groups themselves.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     collapsed_sections: BTreeMap<String, BTreeSet<String>>,
+    /// Whether the manager board's section is collapsed; one state for every
+    /// view, since the section does not depend on the view.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    board_collapsed: bool,
     /// Client host keys whose manual placements were written to session
     /// metadata; the migration runs once per host.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -348,6 +352,7 @@ impl Default for Layout {
             view: None,
             filters: BTreeMap::new(),
             collapsed_sections: BTreeMap::new(),
+            board_collapsed: false,
             migrated_hosts: Vec::new(),
             groups: vec![inbox_group(sort_key::between(None, None))],
             items: Vec::new(),
@@ -382,6 +387,11 @@ impl Layout {
             .as_deref()
             .and_then(View::parse)
             .unwrap_or_default()
+    }
+
+    /// Whether the manager board's section is collapsed.
+    pub fn board_collapsed(&self) -> bool {
+        self.board_collapsed
     }
 
     /// The stored filter of a view; the default filter when none is stored.
@@ -1263,6 +1273,16 @@ impl LayoutStore {
             info!(view = view.id(), "view selected");
         }
         self.layout.view = Some(view.id().to_owned());
+    }
+
+    /// Collapses or expands the manager board's section; saved by the next
+    /// [`save_if_changed`](Self::save_if_changed).
+    pub fn set_board_collapsed(&mut self, collapsed: bool) {
+        if self.layout.board_collapsed != collapsed {
+            let operation = if collapsed { "collapse" } else { "expand" };
+            info!(operation, "board section changed");
+        }
+        self.layout.board_collapsed = collapsed;
     }
 
     /// Stores a view's filter; saved by the next

@@ -90,6 +90,20 @@ export struct GroupData {
     rows: [SessionRowData],
 }
 
+// One row of the manager board's Needs you list. Every string is board text
+// already sanitized and clipped by the host; it is shown as plain text only.
+export struct BoardRowData {
+    id: string,
+    title: string,
+    // The manager of a question, or the kind of item.
+    detail: string,
+    // Whether the companion can answer the row itself; other rows are
+    // answered on the board.
+    answerable: bool,
+    // Whether the row has a board page to open.
+    can-open: bool,
+}
+
 export global Theme {
     out property <length> row-height: 36px;
     out property <length> row-radius: 4px;
@@ -852,6 +866,130 @@ component GroupHeader inherits Rectangle {
     }
 }
 
+// One Needs you item of the manager board. A click, the hover icon, or the
+// context menu opens the item on the board.
+component BoardRow inherits Rectangle {
+    in property <BoardRowData> data;
+    // False while the board is not connected: the row is dimmed and offers no
+    // action.
+    in property <bool> connected;
+    callback open();
+    property <bool> actionable: root.connected && root.data.can-open;
+
+    height: Theme.row-height;
+    background: Theme.row;
+    border-radius: Theme.row-radius;
+    opacity: root.connected ? 1.0 : Theme.unreachable-opacity;
+
+    row-touch := TouchArea {
+        enabled: root.actionable;
+        mouse-cursor: root.actionable ? pointer : default;
+        accessible-role: button;
+        accessible-label: root.data.title;
+        clicked => { root.open(); }
+    }
+
+    if root.actionable: row-menu := ContextMenuArea {
+        Menu {
+            MenuItem {
+                title: "Open on board";
+                activated => { root.open(); }
+            }
+        }
+    }
+
+    VerticalLayout {
+        padding-left: Theme.row-padding;
+        padding-right: Theme.row-padding;
+        padding-top: Theme.row-vertical-padding;
+        padding-bottom: Theme.row-vertical-padding;
+        alignment: center;
+        title-text := Text {
+            text: root.data.title;
+            color: Theme.text;
+            wrap: no-wrap;
+            overflow: elide;
+        }
+        detail-text := Text {
+            text: root.data.detail + (root.data.answerable ? "" : " - answer on board");
+            color: Theme.detail;
+            font-size: Theme.detail-font-size;
+            wrap: no-wrap;
+            overflow: elide;
+        }
+    }
+
+    action-strip := Rectangle {
+        visible: root.actionable && (row-touch.has-hover || open-touch.hovered);
+        x: root.width - self.width;
+        y: 0;
+        width: strip-layout.preferred-width;
+        height: Theme.row-height;
+        background: root.background;
+        border-radius: Theme.row-radius;
+        strip-layout := HorizontalLayout {
+            open-touch := ActionIcon {
+                kind: "link";
+                tip: "Open on board";
+                activated => { root.open(); }
+            }
+        }
+    }
+    action-tip := Rectangle {
+        visible: action-strip.visible && open-touch.hovered;
+        x: root.width - action-strip.width - self.width;
+        y: 0;
+        width: tip-text.preferred-width + 2 * Theme.action-tip-padding;
+        height: Theme.row-height;
+        background: root.background;
+        tip-text := Text {
+            text: open-touch.tip;
+            color: Theme.text;
+            font-size: Theme.detail-font-size;
+            vertical-alignment: center;
+        }
+    }
+}
+
+// The manager board's section: its Needs you rows in the board's order, and
+// how many more the board holds than the companion keeps.
+component BoardSection inherits VerticalLayout {
+    in property <string> name;
+    in property <[BoardRowData]> rows;
+    in property <int> more;
+    in property <bool> connected;
+    in property <bool> collapsed;
+    callback toggle-collapse();
+    callback open(string);
+
+    spacing: Theme.row-spacing;
+    alignment: start;
+
+    board-header := GroupHeader {
+        name: root.name;
+        count: root.rows.length + root.more;
+        collapsed: root.collapsed;
+        owner-group: false;
+        editable: false;
+        toggle-collapse => { root.toggle-collapse(); }
+    }
+    if !root.collapsed: VerticalLayout {
+        spacing: Theme.row-spacing;
+        alignment: start;
+        for row in root.rows: BoardRow {
+            data: row;
+            connected: root.connected;
+            open => { root.open(row.id); }
+        }
+        if root.more > 0: more-text := Text {
+            text: root.more + " more on the board";
+            color: Theme.detail;
+            font-size: Theme.detail-font-size;
+            horizontal-alignment: center;
+        }
+    }
+}
+
 global ConfirmTheme {
     out property <length> padding: 16px;
     out property <length> spacing: 12px;
@@ -1490,6 +1628,23 @@ export component AppWindow inherits Window {
     in property <string> error;
     // Daemon connection status; empty while connected.
     in property <string> status;
+    // The manager board's section; false without a `[board]` section, which
+    // hides the section and its status line.
+    in property <bool> board-enabled;
+    in property <string> board-name;
+    in property <[BoardRowData]> board-rows;
+    // Rows the board holds beyond `board.needs_max_items`.
+    in property <int> board-more;
+    // False until a read succeeds and after a failed one: the last rows stay,
+    // dimmed and without actions.
+    in property <bool> board-connected;
+    // Why the board is not connected; empty while connected.
+    in property <string> board-status;
+    in-out property <bool> board-collapsed;
+    // The owner collapsed or expanded the board's section.
+    callback board-collapse-changed(bool);
+    // Opens the board page of the row with this id.
+    callback board-open(string);
     // Why the layout file could not be used or saved; empty when it works.
     in property <string> layout-error;
     // Why logging is unavailable; empty when log output is working.
@@ -1776,6 +1931,12 @@ export component AppWindow inherits Window {
             font-size: Theme.error-font-size;
             wrap: word-wrap;
         }
+        if root.board-enabled && root.board-status != "": board-status-text := Text {
+            text: root.board-status;
+            color: Theme.detail;
+            font-size: Theme.error-font-size;
+            wrap: word-wrap;
+        }
         if root.layout-error != "": layout-error-text := Text {
             text: root.layout-error;
             color: Theme.error;
@@ -1928,6 +2089,20 @@ export component AppWindow inherits Window {
                 padding-right: Theme.scrollbar-gap;
                 spacing: Theme.group-spacing;
                 alignment: start;
+                // The board's section follows the sessions' Needs you section,
+                // and leads the list while no session needs the owner.
+                if root.board-enabled && !(root.groups.length > 0 && root.groups[0].needs-you): BoardSection {
+                    name: "Board " + root.board-name;
+                    rows: root.board-rows;
+                    more: root.board-more;
+                    connected: root.board-connected;
+                    collapsed: root.board-collapsed;
+                    toggle-collapse => {
+                        root.board-collapsed = !root.board-collapsed;
+                        root.board-collapse-changed(root.board-collapsed);
+                    }
+                    open(id) => { root.board-open(id); }
+                }
                 for group in root.groups: VerticalLayout {
                     spacing: Theme.row-spacing;
                     alignment: start;
@@ -2026,6 +2201,21 @@ export component AppWindow inherits Window {
                                 }
                             }
                         }
+                    }
+                    if group.needs-you && root.board-enabled: BoardSection {
+                        // Inside the Needs you block, which spaces its children
+                        // by row-spacing; the gap matches the one between groups.
+                        padding-top: Theme.group-spacing - Theme.row-spacing;
+                        name: "Board " + root.board-name;
+                        rows: root.board-rows;
+                        more: root.board-more;
+                        connected: root.board-connected;
+                        collapsed: root.board-collapsed;
+                        toggle-collapse => {
+                            root.board-collapsed = !root.board-collapsed;
+                            root.board-collapse-changed(root.board-collapsed);
+                        }
+                        open(id) => { root.board-open(id); }
                     }
                 }
             }
