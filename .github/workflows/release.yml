@@ -75,6 +75,7 @@ on:
       - "crates/app/src/launch.rs"
       - "crates/app/src/desktop.rs"
       - "assets/icons/hicolor/**"
+      - "assets/icons/pohunek-companion.icns"
 
 concurrency:
   group: release-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
