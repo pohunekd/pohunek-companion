@@ -41,17 +41,20 @@ on:
         description: Version to build; must equal the workspace version in Cargo.toml
         required: true
         type: string
+  # Release-specific files only: each PR run queues three macOS arm64 jobs, a
+  # scarce runner pool (#307). Cargo.toml stays for the workspace version and
+  # the release profile. Cargo.lock changes are compiled and tested in debug
+  # on both platforms by CI; the release profile is built only here and on the
+  # tag. Fragments are validated by CI's changelog job.
   pull_request:
     paths:
       - ".github/workflows/release.yml"
       - "Cargo.toml"
-      - "Cargo.lock"
       - "rust-toolchain.toml"
       - "scripts/release-*"
       - "scripts/changelog"
       - "changelog.toml"
       - "CHANGELOG.md"
-      - "changelog.d/**"
       - "crates/changelog/**"
       - "packaging/macos/**"
       - "packaging/linux/**"

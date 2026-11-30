@@ -141,14 +141,35 @@ jobs:
     if: always()
     runs-on: ubuntu-24.04
     steps:
+      # `abandoned` means GitHub never gave the job a runner, or lost it: the
+      # job has no log, and a macos-15 job then carries the annotation "not
+      # acquired by Runner of type hosted" (macOS arm64 capacity, #307). On a
+      # pull request an abandoned `macos` job is only a warning, so a runner
+      # shortage does not block merging (owner decision, #317); main runs
+      # macOS on every merge and fails on it. Any other abandoned job fails.
       - name: Aggregate results
         env:
-          RESULTS: ${{ join(needs.*.result, ' ') }}
+          NEEDS: ${{ toJSON(needs) }}
+          EVENT: ${{ github.event_name }}
         run: |
-          echo "job results: $RESULTS"
-          for r in $RESULTS; do
-            case "$r" in
+          set -euo pipefail
+          results="$(jq -r 'to_entries[] | "\(.key) \(.value.result)"' <<<"$NEEDS")"
+          echo "job results:"
+          echo "$results"
+          failed=0
+          while read -r job result; do
+            case "$result" in
               success|skipped) ;;
-              *) echo "::error::a required job ended with '$r'"; exit 1 ;;
+              abandoned)
+                if [ "$job" = macos ] && [ "$EVENT" = pull_request ]; then
+                  echo "::warning::job 'macos' was abandoned by GitHub's runner service (no hosted runner picked it up, or the runner was lost; no log): not counted against this pull request; main runs macOS after the merge"
+                else
+                  echo "::error::job '$job' was abandoned by GitHub's runner service (no hosted runner picked it up, or the runner was lost; no log): not a build or test failure, re-run the failed jobs"
+                  failed=1
+                fi ;;
+              *)
+                echo "::error::job '$job' ended with '$result'"
+                failed=1 ;;
             esac
-          done
+          done <<<"$results"
+          exit "$failed"
