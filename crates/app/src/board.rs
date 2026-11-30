@@ -5,7 +5,8 @@ use std::io::{self, BufRead, IsTerminal, Read};
 use std::path::PathBuf;
 
 use pohunek_companion_core::{
-    BoardConfig, Config, DeviceToken, TokenStatus, clear_token, store_token, token_status,
+    BoardClient, BoardConfig, BoardError, Config, DeviceToken, NeedKind, NeedsList, TokenStatus,
+    clear_token, inert_line, read_token, store_token, token_status,
 };
 use tracing::{error, info};
 
@@ -24,12 +25,17 @@ enum BoardCommandError {
     Token(pohunek_companion_core::TokenError),
     #[error(transparent)]
     File(#[from] pohunek_companion_core::TokenFileError),
+    #[error(transparent)]
+    Board(#[from] BoardError),
 }
 
 /// Runs the command and exits the process: 0 on success (including "not
 /// stored"), 1 on any error.
 pub fn run(command: BoardCommand) -> ! {
-    let BoardCommand::Token { action } = command;
+    let action = match command {
+        BoardCommand::Token { action } => action,
+        BoardCommand::Needs { reads } => run_needs(reads),
+    };
     let name = match action {
         TokenAction::Set => "set",
         TokenAction::Status => "status",
@@ -45,6 +51,63 @@ pub fn run(command: BoardCommand) -> ! {
             eprintln!("board token {name}: {err}");
             std::process::exit(1);
         }
+    }
+}
+
+/// Reads the Needs you list `reads` times and exits: 0 when every read
+/// succeeded, 1 at the first error.
+fn run_needs(reads: u32) -> ! {
+    match read_needs(reads) {
+        Ok(()) => std::process::exit(0),
+        Err(err) => {
+            error!(command = "needs", error = %err, "board needs");
+            eprintln!("board needs: {err}");
+            std::process::exit(1);
+        }
+    }
+}
+
+fn read_needs(reads: u32) -> Result<(), BoardCommandError> {
+    let board = board_config()?;
+    let token = read_token(&board.token_file)?;
+    let mut client = BoardClient::new(&board, token);
+    for read in 1..=reads {
+        if read > 1 {
+            std::thread::sleep(board.poll_interval());
+        }
+        let result = client.needs()?;
+        if result.unchanged {
+            println!(
+                "board {}: unchanged ({} rows)",
+                board.name,
+                result.list.needs.len()
+            );
+        } else {
+            print_needs(&result.list, board.text_max_chars);
+        }
+    }
+    Ok(())
+}
+
+fn print_needs(list: &NeedsList, max_chars: usize) {
+    for need in &list.needs {
+        let verdict = if need.answerable() {
+            "answerable"
+        } else {
+            "on board  "
+        };
+        let title = match (&need.title, &need.kind) {
+            (Some(title), _) => inert_line(title, max_chars),
+            (None, NeedKind::Other(kind)) => format!("({} item)", inert_line(kind, max_chars)),
+            (None, _) => String::new(),
+        };
+        println!("{}  {verdict}  {title}", inert_line(&need.id, max_chars));
+    }
+    if list.omitted > 0 {
+        println!("{} more rows past board.needs_max_items", list.omitted);
+    }
+    if list.dropped > 0 {
+        println!("{} malformed rows dropped (see the log)", list.dropped);
     }
 }
 

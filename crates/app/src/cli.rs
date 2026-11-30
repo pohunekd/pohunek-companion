@@ -53,6 +53,14 @@ pub enum BoardCommand {
         #[command(subcommand)]
         action: TokenAction,
     },
+    /// Print the board's Needs you list: one line per row with its id,
+    /// whether the companion can answer it, and its title.
+    Needs {
+        /// Read the list this many times, `board.poll_interval_secs` apart;
+        /// later reads are conditional and print only a changed list.
+        #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u32).range(1..))]
+        reads: u32,
+    },
 }
 
 /// The token is never an argument: it would show in the process list and the
