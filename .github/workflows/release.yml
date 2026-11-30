@@ -46,11 +46,21 @@ on:
   # the release profile. Cargo.lock changes are compiled and tested in debug
   # on both platforms by CI; the release profile is built only here and on the
   # tag. Fragments are validated by CI's changelog job.
+  # Read by release jobs but deliberately left out, because they change in many
+  # PRs and a release pull request (CHANGELOG.md, Cargo.toml) runs this workflow
+  # before every tag anyway:
+  #   README.md                  only installed and counted, never parsed; only
+  #                              a rename or removal breaks the archives.
+  #   crates/app/src/main.rs     dispatches `desktop`, `completions` and
+  #                              `--version`, which the smoke tests run; it
+  #                              changes in most PRs.
   pull_request:
     paths:
       - ".github/workflows/release.yml"
       - "Cargo.toml"
       - "rust-toolchain.toml"
+      - "LICENSE"
+      - "scripts/gates"
       - "scripts/release-*"
       - "scripts/changelog"
       - "changelog.toml"
@@ -63,7 +73,9 @@ on:
       - "crates/app/src/new_session.rs"
       - "crates/app/src/assistant.rs"
       - "crates/app/src/launch.rs"
+      - "crates/app/src/desktop.rs"
       - "assets/icons/hicolor/**"
+      - "assets/icons/pohunek-companion.icns"
 
 concurrency:
   group: release-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
