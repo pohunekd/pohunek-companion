@@ -35,7 +35,8 @@ impl GroupNameProblem {
 }
 
 /// Trims `raw` and refuses it when it is empty, longer than `max_bytes` UTF-8
-/// bytes, or holds a control or invisible format character.
+/// bytes, holds a control or invisible format character, or sanitizes to an
+/// empty display.
 pub fn check_group_name(raw: &str, max_bytes: usize) -> Result<&str, GroupNameProblem> {
     let name = raw.trim();
     if name.is_empty() {
@@ -43,6 +44,9 @@ pub fn check_group_name(raw: &str, max_bytes: usize) -> Result<&str, GroupNamePr
     }
     if name.chars().any(|c| c.is_control() || is_format_char(c)) {
         return Err(GroupNameProblem::ControlCharacter);
+    }
+    if sanitize(name).is_empty() {
+        return Err(GroupNameProblem::Empty);
     }
     if name.len() > max_bytes {
         return Err(GroupNameProblem::TooLong);
@@ -105,6 +109,22 @@ mod tests {
                 "{bad:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_name_that_sanitizes_to_nothing_is_refused_as_empty() {
+        assert_eq!(
+            check_group_name("\u{3164}", 64),
+            Err(GroupNameProblem::Empty)
+        );
+        assert_eq!(
+            check_group_name("\u{2800}\u{FE0F}", 64),
+            Err(GroupNameProblem::Empty)
+        );
+        assert_eq!(
+            check_group_name("\u{2764}\u{FE0F}", 64),
+            Ok("\u{2764}\u{FE0F}")
+        );
     }
 
     #[test]
