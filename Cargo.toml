@@ -49,6 +49,13 @@ ureq = { version = "3", default-features = false, features = ["rustls"] }
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 tar = { version = "0.4", default-features = false }
 sha2 = "0.10"
+# OS keyring for the board device token (`board.token_store = "keyring"`). On
+# Linux the Secret Service store runs on the async-io zbus that Slint's tray
+# already pulls in, with pure-Rust session crypto (no OpenSSL, no libdbus); on
+# macOS the login Keychain.
+keyring-core = "1"
+zbus-secret-service-keyring-store = { version = "1", features = ["rt-async-io-crypto-rust"] }
+apple-native-keyring-store = { version = "1", features = ["keychain"] }
 
 [workspace.lints.rust]
 # `deny`, not `forbid`: Slint-generated code carries its own allow attributes.

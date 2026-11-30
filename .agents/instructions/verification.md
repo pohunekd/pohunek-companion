@@ -196,7 +196,8 @@ show the owner's real sessions (names, ids, working directories, Work links).
   `<isolated dir>/board`, and the isolated `companion.toml` gets a `[board]`
   section (`url` of the stub, `name = "stub"`, `token_file` in that directory).
   The run never reads or writes the owner's keyring or any token file outside
-  the isolated directory. It combines with the default mode, `--sessions`,
+  the isolated directory; `start` refuses a `UI_AGENT_CONFIG_EXTRA` that sets
+  `board.token_store`. It combines with the default mode, `--sessions`,
   `--showcase`, and the other isolated options, and is refused with
   `--owner-daemon` and `--setup`. Board evidence comes only from this mode:
 

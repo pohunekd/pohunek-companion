@@ -48,7 +48,8 @@ pub enum Command {
 
 #[derive(Debug, Clone, Copy, Subcommand)]
 pub enum BoardCommand {
-    /// Store, check or remove the device token kept in `board.token_file`.
+    /// Store, check or remove the device token kept in `board.token_file` or,
+    /// with `board.token_store = "keyring"`, in the OS keyring.
     Token {
         #[command(subcommand)]
         action: TokenAction,
@@ -68,11 +69,12 @@ pub enum BoardCommand {
 #[derive(Debug, Clone, Copy, Subcommand)]
 pub enum TokenAction {
     /// Read the device token as one line from stdin and write it to
-    /// `board.token_file` with mode 0600.
+    /// `board.token_file` with mode 0600, or to the board's OS keyring entry.
     Set,
-    /// Report whether `board.token_file` holds a usable token, never the token.
+    /// Report whether the configured store holds a usable token, never the
+    /// token.
     Status,
-    /// Remove `board.token_file`.
+    /// Remove `board.token_file`, or the board's OS keyring entry.
     Clear,
 }
 
