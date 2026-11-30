@@ -343,9 +343,8 @@ checkout.
   runner shortage does not block merging; a `macos` job that ran and failed
   still fails it. On `main` an abandoned `macos` job fails `ci`: re-run the
   failed jobs instead of debugging the change.
-- The Release workflow also runs on pull requests, but only for files its
-  jobs read beyond a normal build (see `on.pull_request.paths` in
-  `release.yml`). Each such run queues three macOS jobs, so add a path there
+- The Release workflow also runs on pull requests, but only for
+  release-specific files (see `on.pull_request.paths` in `release.yml`). Each such run queues three macOS jobs, so add a path there
   only when a release job reads it.
 
 Keep CI fast: before adding a job or a step, measure its cost on a PR run and
