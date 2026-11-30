@@ -94,20 +94,39 @@ fn run_token(action: TokenAction) -> Result<String, BoardCommandError> {
 }
 
 /// One line from stdin: a terminal gives the line the owner typed or pasted,
-/// a pipe or file must hold exactly one line, so a value with a line break
-/// is refused instead of cut.
+/// with echo off; a pipe or file must hold exactly one line, so a value with
+/// a line break is refused instead of cut. At most
+/// [`DeviceToken::input_limit`] bytes are read either way.
 fn read_stdin_token(board: &str) -> Result<DeviceToken, BoardCommandError> {
-    let mut stdin = io::stdin().lock();
+    let stdin = io::stdin().lock();
     let mut text = String::new();
     if stdin.is_terminal() {
-        eprintln!("Paste the device token for board {board} and press Enter:");
-        stdin
-            .read_line(&mut text)
-            .map_err(BoardCommandError::Stdin)?;
+        eprintln!("Paste the device token for board {board} and press Enter (input is hidden):");
+        read_hidden_line(stdin, &mut text)?;
     } else {
         stdin
+            .take(DeviceToken::input_limit())
             .read_to_string(&mut text)
             .map_err(BoardCommandError::Stdin)?;
     }
     DeviceToken::from_line(&text).map_err(BoardCommandError::Token)
+}
+
+/// Reads one line from the terminal with echo turned off, so the token never
+/// shows on screen or in the scrollback; the original mode is restored even
+/// when the read fails.
+fn read_hidden_line(stdin: io::StdinLock<'_>, text: &mut String) -> Result<(), BoardCommandError> {
+    use rustix::termios::{LocalModes, OptionalActions, tcgetattr, tcsetattr};
+    let original = tcgetattr(&stdin).map_err(|errno| BoardCommandError::Stdin(errno.into()))?;
+    let mut hidden = original.clone();
+    hidden.local_modes.remove(LocalModes::ECHO);
+    tcsetattr(&stdin, OptionalActions::Now, &hidden)
+        .map_err(|errno| BoardCommandError::Stdin(errno.into()))?;
+    let mut limited = stdin.take(DeviceToken::input_limit());
+    let read = limited.read_line(text);
+    let restored = tcsetattr(limited.get_ref(), OptionalActions::Now, &original);
+    // The owner's Enter was not echoed; end the prompt line.
+    eprintln!();
+    read.map_err(BoardCommandError::Stdin)?;
+    restored.map_err(|errno| BoardCommandError::Stdin(errno.into()))
 }

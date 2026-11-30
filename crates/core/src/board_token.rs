@@ -35,13 +35,30 @@ pub enum TokenError {
          character, line break, or non-ASCII character) at position {position}"
     )]
     InvalidCharacter { position: usize },
+    #[error("the device token is longer than {max} characters")]
+    TooLong { max: usize },
 }
 
 impl DeviceToken {
-    /// Accepts `value` when it is non-empty visible ASCII (`!` to `~`).
+    /// Longest accepted token, far above any real device token; it also
+    /// bounds how much of the token file or stdin is read.
+    pub const MAX_LEN: usize = 4096;
+
+    /// How many bytes a reader of a token line takes: the longest token, its
+    /// line feed, and one more byte so an overlong input is refused, not cut.
+    pub const fn input_limit() -> u64 {
+        // Lossless: MAX_LEN is a small constant.
+        Self::MAX_LEN as u64 + 2
+    }
+
+    /// Accepts `value` when it is non-empty visible ASCII (`!` to `~`) of at
+    /// most [`Self::MAX_LEN`] characters.
     pub fn new(value: String) -> Result<Self, TokenError> {
         if value.is_empty() {
             return Err(TokenError::Empty);
+        }
+        if value.len() > Self::MAX_LEN {
+            return Err(TokenError::TooLong { max: Self::MAX_LEN });
         }
         if let Some(position) = value.chars().position(|c| !c.is_ascii_graphic()) {
             return Err(TokenError::InvalidCharacter {
@@ -124,9 +141,10 @@ fn io_error(path: &Path, action: &'static str, source: io::Error) -> TokenFileEr
 /// the current user with mode 0600 or stricter. The checks run on the opened
 /// descriptor, so the file cannot be swapped between check and read.
 pub fn read_token(path: &Path) -> Result<DeviceToken, TokenFileError> {
-    let mut file = open_checked(path)?;
+    let file = open_checked(path)?;
     let mut text = String::new();
-    file.read_to_string(&mut text)
+    file.take(DeviceToken::input_limit())
+        .read_to_string(&mut text)
         .map_err(|source| io_error(path, "read", source))?;
     DeviceToken::from_line(&text).map_err(|source| TokenFileError::Invalid {
         path: path.to_owned(),
@@ -164,7 +182,14 @@ pub fn store_token(path: &Path, token: &DeviceToken) -> Result<(), TokenFileErro
         });
     }
     let temp = temp_path(path);
-    let written = write_new(&temp, token).and_then(|()| {
+    let file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(TOKEN_FILE_MODE)
+        .open(&temp)
+        .map_err(|source| io_error(&temp, "create", source))?;
+    // From here on the temporary file is ours and is removed on any failure.
+    let written = write_synced(file, &temp, token).and_then(|()| {
         std::fs::rename(&temp, path).map_err(|source| io_error(path, "replace", source))
     });
     if written.is_err()
@@ -230,13 +255,7 @@ fn open_checked(path: &Path) -> Result<File, TokenFileError> {
     Ok(file)
 }
 
-fn write_new(temp: &Path, token: &DeviceToken) -> Result<(), TokenFileError> {
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(TOKEN_FILE_MODE)
-        .open(temp)
-        .map_err(|source| io_error(temp, "create", source))?;
+fn write_synced(mut file: File, temp: &Path, token: &DeviceToken) -> Result<(), TokenFileError> {
     file.write_all(token.expose().as_bytes())
         .and_then(|()| file.write_all(b"\n"))
         .and_then(|()| file.sync_all())
@@ -277,6 +296,13 @@ mod tests {
             Ok(MADE_UP.to_owned())
         );
         assert_eq!(DeviceToken::new(String::new()), Err(TokenError::Empty));
+        assert!(DeviceToken::new("a".repeat(DeviceToken::MAX_LEN)).is_ok());
+        assert_eq!(
+            DeviceToken::new("a".repeat(DeviceToken::MAX_LEN + 1)),
+            Err(TokenError::TooLong {
+                max: DeviceToken::MAX_LEN
+            })
+        );
         for (bad, position) in [
             ("ab cd", 3),
             ("ab\rcd", 3),

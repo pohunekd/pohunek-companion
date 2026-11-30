@@ -3465,6 +3465,7 @@ dependencies = [
  "clap",
  "clap_complete",
  "pohunek-companion-core",
+ "rustix 1.1.5",
  "slint",
  "slint-build",
  "thiserror 2.0.21",
