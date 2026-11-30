@@ -9,8 +9,11 @@
 #
 #   scripts/ui-agent start [--port N] [--windowed] [--owner-daemon] [--sessions N] [--showcase] [--sub-sessions] [--profile-options]
 #                          [--setup cli-missing|not-installed|not-running|version-mismatch|install|install-tampered]
-#                          [--remote-host DEST [--remote-port N]] [-- APP_ARGS...]
+#                          [--remote-host DEST [--remote-port N]] [--board [MODE]] [-- APP_ARGS...]
 #                                                    build, run, print endpoint
+#   scripts/ui-agent board-needs [ARGS...]           `pohunek-companion board needs` with the isolated config
+#   scripts/ui-agent board-log                       print the board stub's request log
+#   scripts/ui-agent board-restart [MODE]            restart the board stub in MODE (default ok), same port and token
 #   scripts/ui-agent remote-route                    print the synthetic remote host's route
 #   scripts/ui-agent remote-stop                     stop only the remote daemon (a lost host)
 #   scripts/ui-agent remote-start                    start it again with the same sessions
@@ -80,6 +83,12 @@
 # that VM; never create the marker on a machine whose service is not disposable.
 # `--owner-daemon` connects to the owner's real daemon instead; its output must never be published (see
 # .agents/instructions/verification.md).
+# `--board [MODE]` also starts `scripts/board-stub --mode MODE` (default `ok`;
+# `slow` takes its delay from UI_AGENT_BOARD_DELAY_MS) on a free loopback port,
+# with its token file (0600) and request log in `$iso/board`, and writes a
+# `[board]` section with that URL and token file into the isolated
+# companion.toml. No other token file and no keyring is read or written. It
+# needs the isolated daemon, so it is refused with `--owner-daemon` and `--setup`.
 #
 # Overrides: POHUNEK_CLI (the pohunek CLI, default `pohunek` on PATH) and
 # POHUNEKD (the daemon binary, default: next to the CLI, then
@@ -1238,8 +1247,145 @@ check_launchd
 EOF
 }
 
+# ---- Board owner API stub ----------------------------------------------------
+
+# Dies unless $1 is a `scripts/board-stub --mode` value.
+check_board_mode() {
+    case $1 in
+        ok | unauthorized | forbidden | version-mismatch | slow) ;;
+        *) die "board mode must be ok, unauthorized, forbidden, version-mismatch or slow" ;;
+    esac
+}
+
+# The stub's `--delay-ms`, from UI_AGENT_BOARD_DELAY_MS; required for `slow`.
+board_delay_ms() {
+    local delay=${UI_AGENT_BOARD_DELAY_MS:-}
+    case $delay in
+        '' | *[!0-9]*) die "board mode slow needs UI_AGENT_BOARD_DELAY_MS set to a number of milliseconds" ;;
+    esac
+    echo "$delay"
+}
+
+# The board directory of the current isolated run; dies without a board stub.
+board_dir() {
+    [ -f "$iso_file" ] || die "no isolated run; start one with: scripts/ui-agent start --board"
+    local dir
+    dir=$(cat "$iso_file")/board
+    [ -f "$dir/port" ] || die "no board stub; start one with: scripts/ui-agent start --board"
+    echo "$dir"
+}
+
+# True when the stub recorded in board directory $1 still runs.
+board_stub_running() {
+    local dir=$1 pid
+    [ -f "$dir/pid" ] || return 1
+    pid=$(cat "$dir/pid")
+    case $pid in '' | *[!0-9]*) return 1 ;; esac
+    case $(ps -ww -o command= -p "$pid" 2>/dev/null) in
+        *"$root/scripts/board-stub --token-file $dir/token "*) ;;
+        *) return 1 ;;
+    esac
+    # A reused pid has another start time.
+    [ "$(ps -o lstart= -p "$pid" 2>/dev/null)" = "$(cat "$dir/lstart")" ]
+}
+
+# Starts `scripts/board-stub` in mode $2 for isolated directory $1, on port $3
+# (default: a port the stub picks), with its token file, request log and
+# records in $1/board. An existing token file is reused, so the token survives
+# a restart. The stub carries the isolated XDG_RUNTIME_DIR, so stopping the
+# isolated run also reaches it.
+start_board_stub() {
+    local iso=$1 mode=$2 port=${3:-0} dir=$1/board pid i url
+    local -a extra=()
+    [ "$mode" != slow ] || extra=(--delay-ms "$(board_delay_ms)")
+    mkdir -p "$dir" && chmod 700 "$dir" || return 1
+    : >"$dir/url"
+    (
+        cd "$dir"
+        exec env "XDG_RUNTIME_DIR=$iso/run" perl -MPOSIX -e 'POSIX::setsid() == -1 and die qq(setsid: $!); exec @ARGV' \
+            python3 -I "$root/scripts/board-stub" --token-file "$dir/token" --log "$dir/requests.log" \
+            --port "$port" --mode "$mode" "${extra[@]}" >"$dir/url" 2>"$dir/stderr" </dev/null
+    ) &
+    pid=$!
+    # The stub writes the token file before it prints its URL.
+    for i in $(seq 1 100); do
+        url=$(head -n 1 "$dir/url" 2>/dev/null || true)
+        [[ $url =~ ^http://127\.0\.0\.1:([0-9]+)$ ]] && break
+        url=""
+        kill -0 "$pid" 2>/dev/null || break
+        sleep 0.1
+    done
+    if [ -z "$url" ]; then
+        echo "ui-agent: the board stub did not start: $(head -c 400 "$dir/stderr" 2>/dev/null)" >&2
+        kill "$pid" 2>/dev/null || true
+        return 1
+    fi
+    chmod 600 "$dir/token" || return 1
+    echo "$pid" >"$dir/pid"
+    ps -o lstart= -p "$pid" >"$dir/lstart" 2>/dev/null || true
+    echo "${BASH_REMATCH[1]}" >"$dir/port"
+    echo "$mode" >"$dir/mode"
+    echo "$url" >"$dir/base-url"
+    echo "ui-agent board stub: $url (mode $mode)" >&2
+}
+
+# Stops the board stub of the current isolated run. Without an argument it
+# also deletes the board directory (token file, request log, records); with
+# `keep` the token file, the log and the port stay for a restart.
+stop_board_stub() {
+    [ -f "$iso_file" ] || return 0
+    local iso dir pid i
+    iso=$(cat "$iso_file")
+    case $iso in
+        */../* | */..) return 0 ;;
+        /tmp/"$iso_prefix".* | "$tmp_root"/"$iso_prefix".*) ;;
+        *) return 0 ;;
+    esac
+    dir=$iso/board
+    [ -d "$dir" ] || return 0
+    if board_stub_running "$dir"; then
+        pid=$(cat "$dir/pid")
+        # A background job of a non-interactive shell ignores SIGINT, so TERM.
+        kill -TERM "$pid" 2>/dev/null || true
+        for i in $(seq 1 50); do
+            kill -0 "$pid" 2>/dev/null || break
+            sleep 0.1
+        done
+        if kill -0 "$pid" 2>/dev/null; then kill -KILL "$pid" 2>/dev/null || true; fi
+        echo "stopped the board stub"
+    fi
+    rm -f "$dir/pid" "$dir/lstart"
+    [ "${1:-}" = keep ] || rm -rf "$dir"
+}
+
+# Restarts the board stub in mode $1 on the same port with the same token.
+board_restart() {
+    local mode=${1:-ok} dir iso port
+    [ $# -le 1 ] || die "board-restart takes at most one mode"
+    check_board_mode "$mode"
+    dir=$(board_dir)
+    iso=$(cat "$iso_file")
+    port=$(cat "$dir/port")
+    stop_board_stub keep >/dev/null
+    start_board_stub "$iso" "$mode" "$port" || die "cannot restart the board stub on port $port"
+}
+
+# Runs `pohunek-companion board ARGS` with the isolated config, so it reads the
+# run's `[board]` section and token file.
+board_cli() {
+    local dir iso
+    dir=$(board_dir)
+    iso=$(cat "$iso_file")
+    [ -x "$bin" ] || die "no app binary; start it with: scripts/ui-agent start --board"
+    local -a envs
+    mapfile -t envs < <(isolated_env "$iso")
+    cd "$state"
+    exec env "${envs[@]}" "PATH=$iso/bin:$PATH" "$bin" board "$@" </dev/null
+}
+
 start() {
     local port="" windowed=0 isolated=1 sessions=0 remote_host="" remote_port="" showcase=0 setup_state="" sub=0 profile_opts=0
+    local board_mode=""
     local -a app_args=()
     while [ $# -gt 0 ]; do
         case $1 in
@@ -1256,6 +1402,15 @@ start() {
             --showcase) showcase=1; shift ;;
             --sub-sessions) sub=1; shift ;;
             --profile-options) profile_opts=1; shift ;;
+            --board)
+                board_mode=ok
+                if [ $# -gt 1 ] && [ "${2#-}" = "$2" ]; then
+                    board_mode=$2
+                    shift
+                fi
+                check_board_mode "$board_mode"
+                shift
+                ;;
             --setup)
                 setup_state=${2:?--setup needs a state}
                 case $setup_state in
@@ -1294,6 +1449,9 @@ start() {
     [ -n "$remote_host" ] || [ -z "$remote_port" ] || die "--remote-port needs --remote-host"
     [ -z "$setup_state" ] || { [ "$isolated" -eq 1 ] && [ "$sessions" -eq 0 ] && [ "$showcase" -eq 0 ] && [ -z "$remote_host" ]; } ||
         die "--setup cannot be combined with --owner-daemon, --sessions, --showcase or --remote-host"
+    [ -z "$board_mode" ] || { [ "$isolated" -eq 1 ] && [ -z "$setup_state" ]; } ||
+        die "--board needs the isolated daemon and cannot be combined with --owner-daemon or --setup"
+    [ "$board_mode" != slow ] || board_delay_ms >/dev/null
     need python3
     need curl
     need jq
@@ -1304,6 +1462,7 @@ start() {
 
     mkdir -p "$state"
     dialog_stop >/dev/null
+    stop_board_stub >/dev/null
     stop_isolated_daemon
     stop_remote_host
     rm -f "$launch_env_file" "$launch_args_file"
@@ -1323,6 +1482,9 @@ start() {
         fi
         if [ "$profile_opts" -eq 1 ]; then
             write_option_profiles "$iso" || { stop >/dev/null 2>&1 || true; die "cannot write the option profiles"; }
+        fi
+        if [ -n "$board_mode" ]; then
+            start_board_stub "$iso" "$board_mode" || { stop >/dev/null 2>&1 || true; die "cannot start the board stub"; }
         fi
     fi
 
@@ -1353,6 +1515,11 @@ start() {
     if [ -n "$remote_host" ]; then
         printf '\n[[hosts]]\ntarget = "%s"\nlabel = "remote"\n' "$(cat "$remote_route_file")" \
             >>"$config_dir/companion.toml"
+    fi
+    # Last, so no root key of UI_AGENT_CONFIG_EXTRA lands inside the section.
+    if [ -n "$board_mode" ]; then
+        printf '\n[board]\nurl = "%s"\nname = "stub"\ntoken_file = "%s"\n' \
+            "$(cat "$iso/board/base-url")" "$iso/board/token" >>"$config_dir/companion.toml"
     fi
 
     local -a envs=(
@@ -1494,6 +1661,7 @@ stop() {
     dialog_stop
     stop_app
     rm -f "$launch_env_file" "$launch_args_file"
+    stop_board_stub
     stop_isolated_daemon
     stop_remote_host
 }
@@ -1571,6 +1739,13 @@ case $cmd in
         call_json click_element "$(jq -cn --argjson h "$eh" '{elementHandle:$h,action:"SingleClick",button:"Left"}')"
         ;;
     log) echo "$state/logs/companion.json" ;;
+    board-log)
+        [ $# -eq 0 ] || die "board-log takes no arguments"
+        board_log_dir=$(board_dir)
+        cat "$board_log_dir/requests.log" 2>/dev/null || true
+        ;;
+    board-needs) board_cli needs "$@" ;;
+    board-restart) board_restart "$@" ;;
     pohunek)
         # Only ever the isolated daemon: without an isolated run there is
         # nothing to talk to, never the owner's daemon.
@@ -1586,5 +1761,5 @@ case $cmd in
             echo "$state/state/pohunek-companion/layout.toml"
         fi
         ;;
-    *) sed -n '2,32p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2 ;;
+    *) sed -n '2,35p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2 ;;
 esac
