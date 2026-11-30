@@ -1,0 +1,2 @@
+setup plan --json
+setup apply --yes --expect-plan 5eed00c0ffee0000000000000000000000000000000000000000000000a11ce5 --json
