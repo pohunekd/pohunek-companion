@@ -10,6 +10,7 @@ use serde::Deserialize;
 use crate::attach::{AttachConfig, AttachTemplate};
 use crate::attach_macos::AttachTerminal;
 use crate::badge::sanitize;
+use crate::board_token::TokenLocation;
 use crate::open::{OpenConfig, OpenTemplate, default_open_template};
 
 const CONFIG_HOME_ENV: &str = "XDG_CONFIG_HOME";
@@ -220,10 +221,19 @@ impl HostConfig {
     }
 }
 
-/// `[board]` table: one manager board's owner listener. `url`, `name` and
-/// `token_file` are required once the table exists. Example:
-/// `url = "https://board.example.org"`, `name = "Work"`,
-/// `token_file = "/home/me/.config/pohunek/board.token"`.
+/// `board.token_store`: where the device token lives other than a file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TokenStoreKind {
+    /// The OS keyring: the Secret Service on Linux, the Keychain on macOS.
+    Keyring,
+}
+
+/// `[board]` table: one manager board's owner listener. `url` and `name` are
+/// required once the table exists, plus exactly one of `token_file` and
+/// `token_store`. Example: `url = "https://board.example.org"`,
+/// `name = "Work"`, `token_file = "/home/me/.config/pohunek/board.token"`
+/// (or `token_store = "keyring"` instead of `token_file`).
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BoardConfig {
@@ -238,8 +248,14 @@ pub struct BoardConfig {
     /// `board.token_file`: absolute path of the file that holds the device
     /// token on one line. It must be a regular file of the current user with
     /// mode 0600 or stricter; `pohunek-companion board token set` writes it.
-    /// Required.
-    pub token_file: PathBuf,
+    /// Set exactly one of `token_file` and `token_store`. Read it through
+    /// [`BoardConfig::token_location`].
+    token_file: Option<PathBuf>,
+    /// `board.token_store`: `"keyring"` keeps the device token in the OS
+    /// keyring under the service `pohunek-companion` and the account
+    /// `board.name`. Set exactly one of `token_file` and `token_store`. Read
+    /// it through [`BoardConfig::token_location`].
+    token_store: Option<TokenStoreKind>,
     /// `board.request_timeout_ms`: time allowed for one board request, in
     /// milliseconds, greater than zero. Optional; default 10000.
     #[serde(default = "BoardConfig::default_request_timeout_ms")]
@@ -298,6 +314,19 @@ impl BoardConfig {
         self.response_max_kib.saturating_mul(1024)
     }
 
+    /// Where the device token is kept.
+    pub fn token_location(&self) -> TokenLocation<'_> {
+        match (&self.token_file, self.token_store) {
+            (Some(path), None) => TokenLocation::File(path),
+            (None, Some(TokenStoreKind::Keyring)) => TokenLocation::Keyring { board: &self.name },
+            // The fields are private and a `BoardConfig` only comes out of
+            // `Config::parse`, whose `problem` check refuses both and neither.
+            (Some(_), Some(_)) | (None, None) => {
+                unreachable!("board config passed validation without exactly one token location")
+            }
+        }
+    }
+
     /// The first unusable key and why.
     fn problem(&self) -> Option<(&'static str, String)> {
         if let Err(problem) = crate::install::check_base_url(&self.url) {
@@ -312,14 +341,26 @@ impl BoardConfig {
                 "must not hold surrounding whitespace or control characters".to_owned(),
             ));
         }
-        if !self.token_file.is_absolute() {
-            return Some((
-                "token_file",
-                format!(
-                    "must be an absolute path, got {}",
-                    self.token_file.display()
-                ),
-            ));
+        match (&self.token_file, self.token_store) {
+            (Some(_), Some(_)) => {
+                return Some((
+                    "token_file",
+                    "and `board.token_store` are both set; set exactly one".to_owned(),
+                ));
+            }
+            (None, None) => {
+                return Some((
+                    "token_file",
+                    "or `board.token_store` is required; set exactly one".to_owned(),
+                ));
+            }
+            (Some(path), None) if !path.is_absolute() => {
+                return Some((
+                    "token_file",
+                    format!("must be an absolute path, got {}", path.display()),
+                ));
+            }
+            _ => {}
         }
         let usize_key = |value: usize| u64::try_from(value).unwrap_or(u64::MAX);
         [
@@ -1026,7 +1067,10 @@ mod tests {
         let board = parse(BOARD).unwrap().board.expect("board section");
         assert_eq!(board.url, "https://board.example.org");
         assert_eq!(board.name, "Work");
-        assert_eq!(board.token_file, PathBuf::from("/s/board.token"));
+        assert_eq!(
+            board.token_location(),
+            TokenLocation::File(Path::new("/s/board.token"))
+        );
         assert_eq!(board.request_timeout(), Duration::from_secs(10));
         assert_eq!(board.poll_interval(), Duration::from_secs(30));
         assert_eq!((board.needs_max_items, board.text_max_chars), (200, 2000));
@@ -1038,8 +1082,37 @@ mod tests {
     }
 
     #[test]
+    fn board_token_lives_in_exactly_one_store() {
+        let keyring = BOARD.replace(
+            "token_file = \"/s/board.token\"",
+            "token_store = \"keyring\"",
+        );
+        let board = parse(&keyring).unwrap().board.expect("board section");
+        assert_eq!(
+            board.token_location(),
+            TokenLocation::Keyring { board: "Work" }
+        );
+        let both = format!("{BOARD}token_store = \"keyring\"\n");
+        let neither = BOARD.replace("token_file = \"/s/board.token\"\n", "");
+        for (text, problem) in [(both, "both set"), (neither, "is required")] {
+            let msg = parse(&text).unwrap_err().to_string();
+            assert!(
+                msg.contains("`board.token_file`")
+                    && msg.contains("`board.token_store`")
+                    && msg.contains(problem),
+                "{msg}"
+            );
+        }
+        let unknown = keyring.replace("\"keyring\"", "\"file\"");
+        let msg = parse(&unknown).unwrap_err().to_string();
+        assert!(
+            msg.contains("token_store") && msg.contains("keyring"),
+            "{msg}"
+        );
+    }
+
+    #[test]
     fn invalid_board_section_fails_naming_the_key() {
-        let without_token_file = "[board]\nurl = \"https://b.example\"\nname = \"W\"\n";
         for (text, key) in [
             (
                 BOARD.replace("https://board.example.org", "http://board.example.org"),
@@ -1076,7 +1149,6 @@ mod tests {
             assert!(msg.contains(&format!("`{key}`")), "{msg}");
         }
         for (text, key) in [
-            (without_token_file.to_owned(), "token_file"),
             (
                 "[board]\nname = \"W\"\ntoken_file = \"/t\"\n".to_owned(),
                 "url",

@@ -8,6 +8,7 @@ mod attach_path;
 mod attention_isolation;
 mod badge;
 mod board_client;
+mod board_keyring;
 mod board_needs;
 mod board_token;
 mod config;
@@ -49,17 +50,17 @@ pub use attach_macos::AttachTerminal;
 pub use attention_isolation::IsolationSupport;
 pub use badge::{WorkBadge, WorkFacts, clip_display, clip_middle};
 pub use board_client::{BoardClient, BoardError, NeedsRead};
+pub use board_keyring::KeyringError;
 pub use board_needs::{
     BoardNeed, FieldKind, NeedKind, NeedsList, OWNER_API_VERSION, VersionRange, inert_line,
     is_question_id,
 };
 pub use board_token::{
-    DeviceToken, TokenError, TokenFileError, TokenStatus, clear_token, read_token, store_token,
-    token_status,
+    DeviceToken, TokenError, TokenFileError, TokenLocation, TokenStatus, TokenStoreError,
 };
 pub use config::{
     BoardConfig, Config, ConfigError, DaemonConfig, HostConfig, LayoutConfig, NewSessionConfig,
-    PlacementRule, SetupConfig, TrayConfig, ViewConfig,
+    PlacementRule, SetupConfig, TokenStoreKind, TrayConfig, ViewConfig,
 };
 pub use connect::host_naming_this_machine;
 pub use detail::{DetailField, DetailSection, SessionDetails};

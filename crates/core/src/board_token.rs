@@ -1,4 +1,6 @@
-//! The board device token and its file store (`board.token_file`).
+//! The board device token, its file store (`board.token_file`), and the
+//! choice between that file and the OS keyring (`board.token_store`, see
+//! `board_keyring`).
 //!
 //! The token is a secret: it never appears in `Debug` output, an error
 //! message, or a log line. The file holds the token on one line, belongs to
@@ -13,6 +15,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use rustix::fs::{Mode, OFlags};
 use rustix::io::Errno;
+
+use crate::board_keyring::{self, KeyringError};
 
 /// Mode of a written token file: owner read and write only.
 const TOKEN_FILE_MODE: u32 = 0o600;
@@ -91,6 +95,73 @@ impl fmt::Debug for DeviceToken {
 pub enum TokenStatus {
     Stored,
     NotStored,
+}
+
+/// Where the board's device token is kept: `board.token_file` or the OS
+/// keyring entry of the board (`board.token_store = "keyring"`). A missing
+/// or failing keyring is an error; the file is never used in its place.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TokenLocation<'a> {
+    File(&'a Path),
+    Keyring { board: &'a str },
+}
+
+/// Why the configured token store cannot be read, written, or cleared.
+#[derive(Debug, thiserror::Error)]
+pub enum TokenStoreError {
+    #[error(transparent)]
+    File(#[from] TokenFileError),
+    #[error(transparent)]
+    Keyring(#[from] KeyringError),
+}
+
+impl TokenLocation<'_> {
+    /// The stored token; an absent token is an error.
+    pub fn read(self) -> Result<DeviceToken, TokenStoreError> {
+        Ok(match self {
+            Self::File(path) => read_token(path)?,
+            Self::Keyring { board } => board_keyring::read_token(board)?,
+        })
+    }
+
+    /// Whether a usable token is stored; a stored value that is not a token
+    /// is an error.
+    pub fn status(self) -> Result<TokenStatus, TokenStoreError> {
+        Ok(match self {
+            Self::File(path) => token_status(path)?,
+            Self::Keyring { board } => board_keyring::token_status(board)?,
+        })
+    }
+
+    /// Stores `token`, replacing any earlier one.
+    pub fn store(self, token: &DeviceToken) -> Result<(), TokenStoreError> {
+        match self {
+            Self::File(path) => store_token(path, token)?,
+            Self::Keyring { board } => board_keyring::store_token(board, token)?,
+        }
+        Ok(())
+    }
+
+    /// Removes the token. `NotStored` when there was none.
+    pub fn clear(self) -> Result<TokenStatus, TokenStoreError> {
+        Ok(match self {
+            Self::File(path) => clear_token(path)?,
+            Self::Keyring { board } => board_keyring::clear_token(board)?,
+        })
+    }
+}
+
+impl fmt::Display for TokenLocation<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::File(path) => write!(f, "{}", path.display()),
+            Self::Keyring { board } => write!(
+                f,
+                "the OS keyring (service {}, account {board})",
+                board_keyring::SERVICE
+            ),
+        }
+    }
 }
 
 /// Why the token file cannot be used, read, written, or removed. Every

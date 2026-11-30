@@ -729,8 +729,10 @@ anything it cannot answer is opened on the board.
 - **Config:** an optional `[board]` section in `companion.toml` (`BoardConfig`
   in `crates/core/src/config.rs` documents every key). `url` is the board's
   owner listener, `https`, or `http` only to a loopback host (the same rule as
-  `setup.release_base_url`); `name` labels the board; `token_file` is the
-  absolute path of the token file. `request_timeout_ms`,
+  `setup.release_base_url`); `name` labels the board; exactly one of
+  `token_file` (the absolute path of the token file) and `token_store =
+  "keyring"` (the OS keyring) says where the device token lives, and both or
+  neither fails at startup naming the two keys. `request_timeout_ms`,
   `poll_interval_secs`, `needs_max_items`, `text_max_chars` and
   `response_max_kib` are optional
   tunables with documented defaults. An invalid value fails at startup naming
@@ -741,13 +743,33 @@ anything it cannot answer is opened on the board.
   ASCII only, so it cannot split an HTTP header, with a redacted `Debug` and
   no `Display` or `Serialize`. It never reaches a log line, an error message,
   the UI, or argv.
-- **Token storage:** `token_file` holds the token on one line. It is used only
-  when it is a regular file (not a symlink) owned by the current user with
-  mode 0600 or stricter; the checks run on the opened descriptor. `pohunek-companion
-  board token set` reads one line from stdin (never from argv) and writes the
-  file through an exclusively created 0600 temporary file renamed into place;
+- **Token storage:** two stores, chosen by the config (`TokenLocation` in
+  `crates/core/src/board_token.rs`). `pohunek-companion board token set`
+  reads one line from stdin (never from argv) and writes the configured store;
   `board token status` reports stored or not stored, never the value; `board
-  token clear` removes the file. The OS keyring is a separate, later step.
+  token clear` removes it. The board client reads the token from the same
+  store.
+  - *File* (`token_file`): the token on one line. It is used only when it is a
+    regular file (not a symlink) owned by the current user with mode 0600 or
+    stricter; the checks run on the opened descriptor. `set` writes it through
+    an exclusively created 0600 temporary file renamed into place; `clear`
+    removes the file. Headless machines and every `scripts/ui-agent` run use
+    this store (the script refuses a `token_store` in its extra config).
+  - *OS keyring* (`token_store = "keyring"`, `crates/core/src/board_keyring.rs`):
+    one entry with the service `pohunek-companion` and the board `name` as the
+    account, in the Secret Service on Linux (`keyring-core` with
+    `zbus-secret-service-keyring-store` on the zbus that the tray already
+    uses, encrypted session with pure-Rust crypto, no OpenSSL or libdbus) and
+    in the login Keychain on macOS (`apple-native-keyring-store`). The
+    companion looks up only its own service, never the board client's or
+    another program's entries, and refuses to read when more than one item
+    matches its service and account. The Secret Service has no per-application
+    access control, so an item another program deliberately writes under the
+    companion's service and account cannot be told apart. A missing, locked
+    or failing keyring is an error with the store's reason; the companion
+    never falls back to a file. Keyring errors are mapped to the companion's
+    own type at the boundary, because some keyring-core errors carry the
+    stored bytes.
 - **Owner API client:** `BoardClient` (`crates/core/src/board_client.rs`)
   speaks owner API v2 over `ureq` with `board.request_timeout_ms`, redirects
   refused (the token reaches only `board.url`), and bodies capped at

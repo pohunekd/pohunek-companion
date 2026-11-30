@@ -5,8 +5,8 @@ use std::io::{self, BufRead, IsTerminal, Read};
 use std::path::PathBuf;
 
 use pohunek_companion_core::{
-    BoardClient, BoardConfig, BoardError, Config, DeviceToken, NeedKind, NeedsList, TokenStatus,
-    clear_token, inert_line, read_token, store_token, token_status,
+    BoardClient, BoardConfig, BoardError, Config, DeviceToken, NeedKind, NeedsList, TokenLocation,
+    TokenStatus, inert_line,
 };
 use tracing::{error, info};
 
@@ -24,7 +24,7 @@ enum BoardCommandError {
     #[error("{0}; nothing was written")]
     Token(pohunek_companion_core::TokenError),
     #[error(transparent)]
-    File(#[from] pohunek_companion_core::TokenFileError),
+    Store(#[from] pohunek_companion_core::TokenStoreError),
     #[error(transparent)]
     Board(#[from] BoardError),
 }
@@ -69,7 +69,7 @@ fn run_needs(reads: u32) -> ! {
 
 fn read_needs(reads: u32) -> Result<(), BoardCommandError> {
     let board = board_config()?;
-    let token = read_token(&board.token_file)?;
+    let token = board.token_location().read()?;
     let mut client = BoardClient::new(&board, token);
     for read in 1..=reads {
         if read > 1 {
@@ -121,37 +121,43 @@ fn board_config() -> Result<BoardConfig, BoardCommandError> {
 
 fn run_token(action: TokenAction) -> Result<String, BoardCommandError> {
     let board = board_config()?;
-    let path = board.token_file.display();
+    let location = board.token_location();
     match action {
         TokenAction::Set => {
             let token = read_stdin_token(&board.name)?;
-            store_token(&board.token_file, &token)?;
-            info!(board = %board.name, path = %path, "board token stored");
-            Ok(format!("board {}: token stored in {path}", board.name))
+            location.store(&token)?;
+            info!(board = %board.name, store = %location, "board token stored");
+            Ok(format!("board {}: token stored in {location}", board.name))
         }
         TokenAction::Status => {
-            let status = token_status(&board.token_file)?;
-            info!(board = %board.name, path = %path, stored = status == TokenStatus::Stored, "board token status");
+            let status = location.status()?;
+            info!(board = %board.name, store = %location, stored = status == TokenStatus::Stored, "board token status");
             Ok(match status {
-                TokenStatus::Stored => format!("board {}: token stored in {path}", board.name),
-                TokenStatus::NotStored => format!(
-                    "board {}: token not stored ({path} does not exist)",
-                    board.name
-                ),
+                TokenStatus::Stored => format!("board {}: token stored in {location}", board.name),
+                TokenStatus::NotStored => not_stored(&board.name, location),
             })
         }
         TokenAction::Clear => {
-            let removed = clear_token(&board.token_file)?;
-            info!(board = %board.name, path = %path, removed = removed == TokenStatus::Stored, "board token cleared");
+            let removed = location.clear()?;
+            info!(board = %board.name, store = %location, removed = removed == TokenStatus::Stored, "board token cleared");
             Ok(match removed {
-                TokenStatus::Stored => format!("board {}: token removed from {path}", board.name),
-                TokenStatus::NotStored => {
-                    format!(
-                        "board {}: token not stored ({path} does not exist)",
-                        board.name
-                    )
+                TokenStatus::Stored => {
+                    format!("board {}: token removed from {location}", board.name)
                 }
+                TokenStatus::NotStored => not_stored(&board.name, location),
             })
+        }
+    }
+}
+
+fn not_stored(board: &str, location: TokenLocation<'_>) -> String {
+    match location {
+        TokenLocation::File(path) => format!(
+            "board {board}: token not stored ({} does not exist)",
+            path.display()
+        ),
+        TokenLocation::Keyring { .. } => {
+            format!("board {board}: token not stored (no entry in {location})")
         }
     }
 }

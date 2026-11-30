@@ -69,9 +69,12 @@
 - Never read `.env*`, key, or credential files.
 - The board device token is a secret: keep it in `DeviceToken`, never in a
   plain `String` that outlives the read, and never put it in argv, a log line,
-  an error message, `Debug` output, or the UI. It is read only from
-  `board.token_file` after the file passed the owner and mode checks, and
-  written only by `board token set` from stdin.
+  an error message, `Debug` output, or the UI. It is read only from the
+  configured store: `board.token_file` after the file passed the owner and
+  mode checks, or the companion's own OS keyring entry
+  (`board.token_store = "keyring"`), with no fallback from one to the other.
+  It is written only by `board token set` from stdin. Never keep a
+  `keyring_core::Error`: some of its variants carry the stored bytes.
 
 ## Logging
 

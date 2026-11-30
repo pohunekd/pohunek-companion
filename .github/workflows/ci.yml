@@ -49,6 +49,7 @@ jobs:
               - 'crates/*/build.rs'
               - 'crates/**/platform/**'
               - 'crates/**/*macos*'
+              - 'crates/**/*keyring*'
               - 'crates/**/tray*'
               - 'crates/**/attach*'
               - 'crates/**/launch*'

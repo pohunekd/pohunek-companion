@@ -1459,6 +1459,10 @@ start() {
         die "--setup cannot be combined with --owner-daemon, --sessions, --showcase or --remote-host"
     [ -z "$board_mode" ] || { [ "$isolated" -eq 1 ] && [ -z "$setup_state" ]; } ||
         die "--board needs the isolated daemon and cannot be combined with --owner-daemon or --setup"
+    # The board token of a ui-agent run lives in a file: `board.token_store`
+    # would reach the owner's OS keyring.
+    [[ ${UI_AGENT_CONFIG_EXTRA:-} != *token_store* ]] ||
+        die "UI_AGENT_CONFIG_EXTRA sets board.token_store; ui-agent runs keep the board token in board.token_file"
     local board_delay=""
     [ "$board_mode" != slow ] || board_delay=$(board_delay_ms)
     need python3
