@@ -44,6 +44,8 @@ export component AnswerWindow inherits Window {
     in property <[AnswerFieldData]> fields;
     // Why Send is disabled; empty when it is allowed.
     in property <string> send-blocker;
+    // Whether a failed read can be retried from a configured board.
+    in property <bool> can-reload;
     // Why the last attempt failed or the form cannot be answered; empty when
     // there is nothing to show.
     in property <string> error;
@@ -172,6 +174,20 @@ export component AnswerWindow inherits Window {
                     }
                 }
 
+                if root.phase == 4 && root.can-reload: Rectangle {
+                    width: DialogTheme.button-width;
+                    height: DialogTheme.button-height;
+                    border-radius: DialogTheme.button-radius;
+                    background: reload-error-touch.has-hover ? Theme.chip-hover-background : Theme.chip-background;
+                    Text {
+                        text: "Reload";
+                        color: Theme.text;
+                    }
+                    reload-error-touch := TouchArea {
+                        clicked => { root.reload(); }
+                    }
+                }
+
                 if root.phase == 2: Rectangle {
                     width: DialogTheme.button-width;
                     height: DialogTheme.button-height;
@@ -219,12 +235,13 @@ export component AnswerWindow inherits Window {
                     width: DialogTheme.button-width;
                     height: DialogTheme.button-height;
                     border-radius: DialogTheme.button-radius;
-                    background: close-touch.has-hover ? Theme.chip-hover-background : Theme.chip-background;
+                    background: close-touch.has-hover && !root.busy ? Theme.chip-hover-background : Theme.chip-background;
                     Text {
                         text: "Close";
-                        color: Theme.text;
+                        color: root.busy ? Theme.detail : Theme.text;
                     }
                     close-touch := TouchArea {
+                        enabled: !root.busy;
                         clicked => { root.close-dialog(); }
                     }
                 }

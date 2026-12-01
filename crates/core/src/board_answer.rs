@@ -31,7 +31,7 @@ pub struct FormField {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FormFieldKind {
-    /// One-line text, clipped to `max_length` characters when set.
+    /// One-line text, refused when longer than `max_length` characters.
     Text {
         max_length: Option<usize>,
     },
@@ -87,7 +87,6 @@ struct WireOption {
 }
 
 #[derive(Deserialize)]
-#[serde(tag = "type", rename_all = "lowercase")]
 struct WireField {
     name: String,
     label: Option<String>,
@@ -172,12 +171,14 @@ fn form_field(field: &Value) -> Result<FormField, String> {
                 return Err("the choice has no options".to_owned());
             }
             // The recommended option leads the chips and is preselected, so
-            // the dialog's chip index is the index into `options`.
+            // the dialog's chip index is the index into `options`. The other
+            // options keep their order.
             let recommended = wire
                 .recommended
                 .and_then(|value| options.iter().position(|option| option.value == value))
                 .map(|position| {
-                    options.rotate_left(position);
+                    let recommended = options.remove(position);
+                    options.insert(0, recommended);
                     0
                 });
             FormFieldKind::Choice {
@@ -493,7 +494,7 @@ mod tests {
             } => {
                 assert_eq!(
                     options.iter().map(|o| o.value.as_str()).collect::<Vec<_>>(),
-                    ["canary", "hold", "full"]
+                    ["canary", "full", "hold"]
                 );
                 // The recommended option leads the chips and is preselected.
                 assert_eq!(*recommended, Some(0));

@@ -91,6 +91,7 @@ pub fn run(args: Args) -> Result<(), slint::PlatformError> {
                 question: None,
                 inputs: Vec::new(),
             }));
+            window.set_can_reload(config.board.is_some());
             if config.board.is_none() {
                 error!("companion.toml has no [board] section");
                 window.set_phase(PHASE_ERROR);
@@ -253,9 +254,14 @@ pub fn run(args: Args) -> Result<(), slint::PlatformError> {
 
     let weak = window.as_weak();
     window.on_close_dialog(move || {
-        if let Some(window) = weak.upgrade()
-            && let Err(err) = window.hide()
-        {
+        let Some(window) = weak.upgrade() else { return };
+        // A running send keeps the dialog: hiding it would end the process
+        // before the POST is done and the outcome is shown.
+        if window.get_busy() {
+            info!("close ignored while an answer is running");
+            return;
+        }
+        if let Err(err) = window.hide() {
             error!(error = %err, "hide the answer window");
         }
     });

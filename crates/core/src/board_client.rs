@@ -27,6 +27,8 @@ pub enum BoardError {
     Unauthorized,
     #[error("the device token lacks the scope this request needs (403)")]
     Forbidden,
+    #[error("the device token lacks the scope `answer` this request needs (403)")]
+    ForbiddenAnswer,
     #[error(
         "the board speaks owner API versions {board}; the companion speaks versions {supported}"
     )]
@@ -141,6 +143,11 @@ impl BoardClient {
     /// goes only into the Authorization header. 412 and 404 name why the
     /// board refused; nothing is retried here.
     pub fn answer(&mut self, id: &str, etag: &str, values: Value) -> Result<(), BoardError> {
+        if !crate::board_needs::is_question_id(id) {
+            return Err(BoardError::Protocol(
+                "the question id is malformed".to_owned(),
+            ));
+        }
         let started = Instant::now();
         let path = format!("{ANSWER_PATH}/{id}/answer");
         let body = match serde_json::to_vec(&serde_json::json!({ "values": values })) {
@@ -172,6 +179,8 @@ impl BoardClient {
             }
             412 => Err(BoardError::Stale),
             404 => Err(BoardError::Gone),
+            // The answer needs the scope `answer`, which the read did not.
+            403 => Err(BoardError::ForbiddenAnswer),
             status => Err(status_error(status, &path)),
         }
     }

@@ -944,8 +944,13 @@ component BoardRow inherits Rectangle {
         }
     }
 
+    // An element inside `if` cannot be referenced from outside, so the
+    // answer icon is always here and only its visibility and width follow
+    // the row's verdict (like SessionRow's icons).
+    property <string> active-tip: answer-touch.hovered ? answer-touch.tip
+        : open-touch.hovered ? open-touch.tip : "";
     action-strip := Rectangle {
-        visible: root.actionable && (row-touch.has-hover || open-touch.hovered);
+        visible: root.actionable && (row-touch.has-hover || answer-touch.hovered || open-touch.hovered);
         x: root.width - self.width;
         y: 0;
         width: strip-layout.preferred-width;
@@ -953,7 +958,9 @@ component BoardRow inherits Rectangle {
         background: root.background;
         border-radius: Theme.row-radius;
         strip-layout := HorizontalLayout {
-            if root.answerable: answer-touch := ActionIcon {
+            answer-touch := ActionIcon {
+                visible: root.answerable;
+                width: root.answerable ? Theme.action-icon-size : 0px;
                 kind: "answer";
                 tip: "Answer";
                 activated => { root.answer(); }
@@ -966,14 +973,14 @@ component BoardRow inherits Rectangle {
         }
     }
     action-tip := Rectangle {
-        visible: action-strip.visible && open-touch.hovered;
+        visible: action-strip.visible && root.active-tip != "";
         x: root.width - action-strip.width - self.width;
         y: 0;
         width: tip-text.preferred-width + 2 * Theme.action-tip-padding;
         height: Theme.row-height;
         background: root.background;
         tip-text := Text {
-            text: open-touch.tip;
+            text: root.active-tip;
             color: Theme.text;
             font-size: Theme.detail-font-size;
             vertical-alignment: center;
