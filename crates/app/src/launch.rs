@@ -7,6 +7,8 @@ use tracing::{info, warn};
 
 /// Subcommand that runs the dialog (see `new_session`).
 pub const NEW_SESSION_COMMAND: &str = "new-session";
+/// Subcommand that runs the answer dialog (see `answer`).
+pub const ANSWER_COMMAND: &str = "answer";
 /// Subcommand that runs the assistant dialog (see `assistant`).
 pub const ASSISTANT_COMMAND: &str = "assistant";
 
@@ -26,6 +28,18 @@ pub fn spawn_new_session(
         "new-session dialog",
         &flags,
         known_hosts,
+    )
+}
+
+/// Starts `<current exe> answer --question <id>` the same way. The question
+/// id is the only input: the dialog reads the board configuration and the
+/// device token itself, so neither is ever on a command line.
+pub fn spawn_answer(question: &str) -> Result<(), String> {
+    spawn_dialog(
+        ANSWER_COMMAND,
+        "answer dialog",
+        &[("--question", Some(question))],
+        None,
     )
 }
 

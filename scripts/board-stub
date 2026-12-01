@@ -10,6 +10,11 @@ Prints its base URL as the first stdout line. Every request needs
 `Authorization: Bearer <token>` with the token from --token-file; when that file
 does not exist, a random token is generated into it (mode 0600) and never printed.
 Each request is logged as one JSON line (time, method, path, status) to --log.
+
+Control endpoint, for checks that need a question to change while it is open:
+POST /board-stub/edit/<question id> appends " (edited)" to the question's title
+once, recomputes the item etag (the item stays open) and bumps `rev`; a second
+call for the same id changes nothing.
 """
 
 import argparse
@@ -35,6 +40,8 @@ MISMATCH_RANGE = {"minimum": 3, "maximum": 3}
 MAX_BODY_BYTES = 1 << 20
 HOSTILE_BODY_CHARS = 10_000
 ANSWER_PATH = re.compile(r"^/api/v2/questions/([^/]+)/answer$")
+EDIT_PATH = re.compile(r"^/board-stub/edit/([^/]+)$")
+EDIT_SUFFIX = " (edited)"
 QUESTION_ID = re.compile(r"^q-[0-9a-f]+$")
 
 
@@ -281,6 +288,9 @@ class Handler(BaseHTTPRequestHandler):
         if not self.authorized():
             return self.deny()
         path = urlsplit(self.path).path
+        edit = EDIT_PATH.match(path)
+        if edit:
+            return self.edit_question(edit.group(1))
         match = ANSWER_PATH.match(path)
         if not match:
             if path in ("/api/versions", "/api/v2/collections/needs"):
@@ -326,6 +336,23 @@ class Handler(BaseHTTPRequestHandler):
             board.rev += 1
             answered = dict(item["question"], status="answered")
             return self.reply(200, {"ok": answered, "rev": board.rev})
+
+    def edit_question(self, qid):
+        """POST /board-stub/edit/<qid>: change one question's title in place."""
+        board = self.server.board
+        with board.lock:
+            item = board.find_question(qid) if QUESTION_ID.match(qid) else None
+            if item is None:
+                return self.reply(404, {"error": "unknown question"})
+            title = item["question"]["title"]
+            if not title.endswith(EDIT_SUFFIX):
+                item["question"]["title"] = title + EDIT_SUFFIX
+                item["etag"] = etag_of(item)
+                board.rev += 1
+            return self.reply(200, {"ok": {"id": qid,
+                                           "title": item["question"]["title"],
+                                           "etag": item["etag"],
+                                           "rev": board.rev}})
 
     def do_PUT(self):
         self.not_allowed()

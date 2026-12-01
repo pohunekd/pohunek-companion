@@ -5,8 +5,8 @@ use clap::builder::{PossibleValue, TypedValueParser};
 use clap::{Parser, Subcommand, ValueEnum};
 use pohunek_companion_core::{DialogHost, INTENTS, Intent, decode_dialog_hosts};
 
-use crate::launch::{ASSISTANT_COMMAND, NEW_SESSION_COMMAND};
-use crate::{assistant, new_session};
+use crate::launch::{ANSWER_COMMAND, ASSISTANT_COMMAND, NEW_SESSION_COMMAND};
+use crate::{answer, assistant, new_session};
 
 /// Subcommand that installs or removes the desktop entry.
 pub const DESKTOP_COMMAND: &str = "desktop";
@@ -27,6 +27,9 @@ pub enum Command {
     /// Open the assistant dialog.
     #[command(name = ASSISTANT_COMMAND)]
     Assistant(assistant::Args),
+    /// Answer one manager board question.
+    #[command(name = ANSWER_COMMAND)]
+    Answer(answer::Args),
     /// Install or remove the desktop entry and icons (Linux only).
     #[command(name = DESKTOP_COMMAND, hide = !cfg!(target_os = "linux"))]
     Desktop { action: DesktopAction },

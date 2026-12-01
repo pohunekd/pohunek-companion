@@ -7,6 +7,7 @@ mod attach_macos;
 mod attach_path;
 mod attention_isolation;
 mod badge;
+mod board_answer;
 mod board_client;
 mod board_keyring;
 mod board_needs;
@@ -50,6 +51,10 @@ pub use attach::{AttachConfig, AttachError, AttachRefusal, AttachTemplate, attac
 pub use attach_macos::AttachTerminal;
 pub use attention_isolation::IsolationSupport;
 pub use badge::{WorkBadge, WorkFacts, clip_display, clip_middle};
+pub use board_answer::{
+    ChoiceOption, FieldInput, FormField, FormFieldKind, QuestionForm, ValuesError, build_values,
+    parse_question,
+};
 pub use board_client::{BoardClient, BoardError, NeedsRead};
 pub use board_keyring::KeyringError;
 pub use board_needs::{
@@ -61,6 +66,7 @@ pub use board_token::{
 };
 pub use board_view::{
     BoardProblem, BoardRowView, BoardSectionView, board_status_line, is_request_id, open_target,
+    question_target,
 };
 pub use config::{
     BoardConfig, Config, ConfigError, DaemonConfig, HostConfig, LayoutConfig, NewSessionConfig,

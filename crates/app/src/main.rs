@@ -5,6 +5,7 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
+mod answer;
 mod assistant;
 mod board;
 mod board_section;
@@ -1645,6 +1646,12 @@ fn main() -> Result<(), slint::PlatformError> {
                 eprintln!("logging disabled: {err}");
             }
             assistant::run(args)
+        }
+        Some(Command::Answer(args)) => {
+            if let Err(err) = logging::init() {
+                eprintln!("logging disabled: {err}");
+            }
+            answer::run(args)
         }
         Some(Command::Desktop { action }) => run_desktop_command(action),
         Some(Command::Board { command }) => {

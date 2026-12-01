@@ -61,7 +61,7 @@ pub enum FieldKind {
 
 impl FieldKind {
     /// A single choice, a boolean, or a one-line text.
-    fn answerable(&self) -> bool {
+    pub(crate) fn answerable(&self) -> bool {
         matches!(
             self,
             Self::Text {
