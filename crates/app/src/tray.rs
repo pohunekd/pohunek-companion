@@ -60,7 +60,7 @@ impl BoardTray {
 /// The tray's inputs, written by the daemon follower (`sessions`) and the
 /// board poller (`board`), so either can refresh the tray without waiting for
 /// the other.
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Clone)]
 pub struct TrayInput {
     pub sessions: TraySummary,
     pub board: BoardTray,
@@ -71,6 +71,17 @@ pub struct TrayInput {
 
 /// The shared tray inputs, one lock for both writers.
 pub type SharedTrayInput = Arc<Mutex<TrayInput>>;
+
+impl Default for TrayInput {
+    fn default() -> Self {
+        Self {
+            sessions: TraySummary::default(),
+            board: BoardTray::default(),
+            // The daemon has not reported yet, so the tray starts offline.
+            offline: true,
+        }
+    }
+}
 
 impl TrayInput {
     /// The summary the tray shows: the sessions plus the board's needs.
