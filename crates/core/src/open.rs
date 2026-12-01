@@ -201,6 +201,24 @@ pub fn open(config: &OpenConfig, kind: OpenKind, target: &str) -> Result<(), Att
     outcome.map(|_| ())
 }
 
+/// Runs the opener on a board page, like [`open`]. The target is logged in
+/// full: it is `board.url` plus an id that passed its pattern, never other
+/// board text.
+pub fn open_board_page(config: &OpenConfig, target: &str) -> Result<(), AttachError> {
+    let outcome = launch(config, target);
+    match &outcome {
+        Ok(program) => info!(
+            kind = "board",
+            target,
+            program = %program.display(),
+            outcome = "launched",
+            "open"
+        ),
+        Err(err) => error!(kind = "board", target, error = %err, outcome = "failed", "open"),
+    }
+    outcome.map(|_| ())
+}
+
 fn launch(config: &OpenConfig, target: &str) -> Result<PathBuf, AttachError> {
     let argv = config.command.render(target);
     let program = resolve_program(&argv[0], config.login_shell_timeout)?;

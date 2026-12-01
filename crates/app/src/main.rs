@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 
 mod assistant;
 mod board;
+mod board_section;
 mod cli;
 mod completion;
 mod confirm;
@@ -489,6 +490,8 @@ enum LayoutRequest {
         id: String,
         collapsed: bool,
     },
+    /// Collapses or expands the manager board's section.
+    SetBoardCollapsed(bool),
     MoveGroup {
         id: String,
         anchor: String,
@@ -572,6 +575,10 @@ fn apply_request(state: &mut LayoutState, request: LayoutRequest) -> Refusal {
                 .err()
                 .and_then(|err| group_refusal("collapse the group", &id, &err)),
         ),
+        LayoutRequest::SetBoardCollapsed(collapsed) => {
+            state.store.set_board_collapsed(collapsed);
+            Refusal::default()
+        }
         LayoutRequest::MoveGroup { id, anchor, after } => {
             let placement = if after {
                 GroupPlacement::After(&anchor)
@@ -1722,6 +1729,7 @@ fn run_sidebar() -> Result<(), slint::PlatformError> {
     let view = lock(&layout).store.layout().view();
     window.set_view_index(i32::try_from(view.index()).unwrap_or_default());
     window.set_editable(view.is_editable());
+    window.set_board_collapsed(lock(&layout).store.layout().board_collapsed());
 
     let known_hosts: SharedDialogHosts = Arc::default();
     let config_path = Config::path().map_err(|err| err.to_string());
@@ -1741,6 +1749,7 @@ fn run_sidebar() -> Result<(), slint::PlatformError> {
                 settings: Ok(config.attach()),
             };
             let setup = setup::Setup::new(&window, &config);
+            board_section::install(&window, config.board.clone(), config.open());
             follow_daemons(
                 window.as_weak(),
                 tray.as_weak(),
@@ -2012,6 +2021,10 @@ fn run_sidebar() -> Result<(), slint::PlatformError> {
                     collapsed,
                 })
             }
+        });
+        window.on_board_collapse_changed({
+            let send = send.clone();
+            move |collapsed| send(LayoutRequest::SetBoardCollapsed(collapsed))
         });
         window.on_move_to_group({
             let send = send.clone();
