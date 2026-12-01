@@ -2282,6 +2282,10 @@ export struct TrayEntryData {
     id: string,
     // Why the session cannot be attached; empty when it can.
     attach-refusal: string,
+    // True for a board need: `id` is the board item, not a session.
+    board: bool,
+    // False when the entry has nothing to open (shown disabled).
+    enabled: bool,
 }
 
 export component AboutCompanionWindow inherits Window {
@@ -2333,6 +2337,7 @@ export component Tray inherits SystemTrayIcon {
     in property <[TrayEntryData]> entries;
     in property <string> empty-label;
     callback attach-entry(string, string, string);
+    callback open-board(string);
     callback show-window();
     callback show-about();
     callback show-about-companion();
@@ -2350,7 +2355,14 @@ export component Tray inherits SystemTrayIcon {
         }
         for entry in root.entries: MenuItem {
             title: entry.label;
-            activated => { root.attach-entry(entry.host, entry.id, entry.attach-refusal); }
+            enabled: entry.enabled;
+            activated => {
+                if entry.board {
+                    root.open-board(entry.id);
+                } else {
+                    root.attach-entry(entry.host, entry.id, entry.attach-refusal);
+                }
+            }
         }
         MenuSeparator {}
         MenuItem {

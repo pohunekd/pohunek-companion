@@ -706,6 +706,8 @@ fn spawn_layout_worker(
 struct Publisher {
     window: slint::Weak<AppWindow>,
     tray: slint::Weak<Tray>,
+    /// The tray inputs shared with the board poller.
+    tray_input: tray::SharedTrayInput,
     rules: Vec<PlacementRule>,
     /// `layout.group_name_max_bytes`: bounds a usable `companion.group` value.
     group_name_max_bytes: usize,
@@ -1005,6 +1007,21 @@ impl Publisher {
             .as_deref()
             .filter(|_| !self.hosts.borrow().is_down(LOCAL_HOST))
             .map(|rows| TraySummary::from_rows(rows, self.hosts.borrow().unreachable_count()));
+        {
+            let local_down = self.hosts.borrow().is_down(LOCAL_HOST);
+            let mut input = self
+                .tray_input
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            match &summary {
+                Some(summary) => {
+                    input.offline = false;
+                    input.sessions = summary.clone();
+                }
+                None if local_down => input.offline = true,
+                None => {}
+            }
+        }
         let all_seeded = self.hosts.borrow().all_seeded();
         // Reconciled and saved here so the UI thread never waits on disk;
         // the lock is held until the update is queued.
@@ -1038,6 +1055,7 @@ impl Publisher {
             _ => None,
         };
         let tray = self.tray.clone();
+        let tray_input = self.tray_input.clone();
         let applied = self
             .window
             .upgrade_in_event_loop(move |window| match update {
@@ -1046,8 +1064,8 @@ impl Publisher {
                     window.set_status(status.unwrap_or_default().into());
                 }
                 LiveUpdate::Sessions(_) => {
-                    if let (Some(tray), Some(summary)) = (tray.upgrade(), summary) {
-                        tray::apply(&tray, &summary);
+                    if let Some(tray) = tray.upgrade() {
+                        tray::apply_input(&tray, &tray_input);
                     }
                     if let Some((arranged, layout_error)) = arranged {
                         show_arranged(&window, arranged);
@@ -1057,19 +1075,15 @@ impl Publisher {
                 LiveUpdate::Reconnecting { .. } | LiveUpdate::Lost { .. } => {
                     // The tray goes offline with the local daemon only; a lost
                     // remote host's rows stay, marked unreachable, and leave
-                    // the tray counts.
-                    if local {
-                        if let Some(tray) = tray.upgrade() {
-                            tray::apply_offline(&tray, "Not connected to the daemon");
-                        }
-                    } else {
-                        if let (Some(tray), Some(summary)) = (tray.upgrade(), summary) {
-                            tray::apply(&tray, &summary);
-                        }
-                        if let Some((arranged, layout_error)) = arranged {
-                            show_arranged(&window, arranged);
-                            window.set_layout_error(layout_error.unwrap_or_default().into());
-                        }
+                    // the tray counts. `apply_input` reads the offline flag set
+                    // above, so a board poll cannot resurrect stale sessions
+                    // while the local daemon is down.
+                    if let Some(tray) = tray.upgrade() {
+                        tray::apply_input(&tray, &tray_input);
+                    }
+                    if !local && let Some((arranged, layout_error)) = arranged {
+                        show_arranged(&window, arranged);
+                        window.set_layout_error(layout_error.unwrap_or_default().into());
                     }
                     window.set_status(status.unwrap_or_default().into());
                 }
@@ -1209,6 +1223,7 @@ struct FollowSettings {
 fn follow_daemons(
     window: slint::Weak<AppWindow>,
     tray: slint::Weak<Tray>,
+    tray_input: tray::SharedTrayInput,
     settings: FollowSettings,
     layout: SharedLayout,
 ) {
@@ -1244,6 +1259,7 @@ fn follow_daemons(
         let publisher = Rc::new(Publisher {
             window,
             tray,
+            tray_input,
             rules,
             group_name_max_bytes,
             daemon: daemon.clone(),
@@ -1691,6 +1707,15 @@ fn run_sidebar() -> Result<(), slint::PlatformError> {
     // platform, which the first component creates, and must precede show().
     slint::set_xdg_app_id(APP_ID)?;
     let tray = Tray::new()?;
+    let tray_input: tray::SharedTrayInput = Arc::default();
+    {
+        let weak = window.as_weak();
+        tray.on_open_board(move |id| {
+            if let Some(window) = weak.upgrade() {
+                window.invoke_board_open(id);
+            }
+        });
+    }
 
     let (layout, layout_error) = match layout_path() {
         Ok(path) => LayoutStore::open(path),
@@ -1749,10 +1774,17 @@ fn run_sidebar() -> Result<(), slint::PlatformError> {
                 settings: Ok(config.attach()),
             };
             let setup = setup::Setup::new(&window, &config);
-            board_section::install(&window, config.board.clone(), config.open());
+            board_section::install(
+                &window,
+                config.board.clone(),
+                config.open(),
+                tray.as_weak(),
+                tray_input.clone(),
+            );
             follow_daemons(
                 window.as_weak(),
                 tray.as_weak(),
+                tray_input.clone(),
                 FollowSettings {
                     dialog_hosts: known_hosts.clone(),
                     daemon: config.daemon,
@@ -2078,7 +2110,7 @@ fn run_sidebar() -> Result<(), slint::PlatformError> {
         window.on_delete_group(move |id| send(LayoutRequest::DeleteGroup(id.into())));
     }
 
-    tray::apply_offline(&tray, "Not connected to the daemon");
+    tray::apply_offline(&tray, tray::OFFLINE_REASON);
 
     {
         let window = window.as_weak();

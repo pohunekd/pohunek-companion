@@ -12,7 +12,8 @@ use pohunek_companion_core::{
 use slint::{ComponentHandle, ModelRc, VecModel};
 use tracing::{error, info, warn};
 
-use crate::{AppWindow, BoardRowData};
+use crate::tray::{self, SharedTrayInput};
+use crate::{AppWindow, BoardRowData, Tray};
 
 /// What the open handler needs from the latest read: the target of each row
 /// by id, and whether the board is connected.
@@ -25,9 +26,15 @@ struct OpenState {
 type SharedOpenState = Arc<Mutex<OpenState>>;
 
 /// Shows the Board section when `board` is configured, starts its poller,
-/// and wires the row actions. Without a `[board]` section nothing is shown
-/// and no board request is made.
-pub fn install(window: &AppWindow, board: Option<BoardConfig>, open: OpenConfig) {
+/// and wires the row actions. Without a `[board]` section nothing is shown,
+/// no board request is made, and the tray stays as it is.
+pub fn install(
+    window: &AppWindow,
+    board: Option<BoardConfig>,
+    open: OpenConfig,
+    tray: slint::Weak<Tray>,
+    tray_input: SharedTrayInput,
+) {
     let Some(board) = board else {
         window.set_board_enabled(false);
         return;
@@ -55,7 +62,7 @@ pub fn install(window: &AppWindow, board: Option<BoardConfig>, open: OpenConfig)
     let weak = window.as_weak();
     let spawned = std::thread::Builder::new()
         .name("board-poll".to_owned())
-        .spawn(move || Poller::new(board).run(&weak, &state));
+        .spawn(move || Poller::new(board).run(&weak, &state, &tray, &tray_input));
     if let Err(err) = spawned {
         error!(error = %err, "start the board poller");
         window.set_board_status(format!("Board: cannot start the poller: {err}").into());
@@ -113,12 +120,18 @@ impl Poller {
         }
     }
 
-    fn run(mut self, window: &slint::Weak<AppWindow>, state: &SharedOpenState) {
+    fn run(
+        mut self,
+        window: &slint::Weak<AppWindow>,
+        state: &SharedOpenState,
+        tray: &slint::Weak<Tray>,
+        tray_input: &SharedTrayInput,
+    ) {
         loop {
             let result = self.read();
             if self.shown.as_ref() != Some(&result) {
                 self.log_change(&result);
-                self.publish(window, state, &result);
+                self.publish(window, state, tray, tray_input, &result);
                 self.shown = Some(result);
             }
             std::thread::sleep(self.config.poll_interval());
@@ -177,8 +190,36 @@ impl Poller {
         &self,
         window: &slint::Weak<AppWindow>,
         state: &SharedOpenState,
+        tray: &slint::Weak<Tray>,
+        tray_input: &SharedTrayInput,
         result: &Result<BoardSectionView, BoardProblem>,
     ) {
+        let board = match result {
+            Ok(view) => tray::BoardTray {
+                configured: true,
+                connected: true,
+                needs: view.rows.len() + view.more,
+                rows: view.rows.clone(),
+            },
+            // A failed read counts nothing and lists nothing; the window keeps
+            // the last rows dimmed for context.
+            Err(_) => tray::BoardTray {
+                configured: true,
+                connected: false,
+                ..Default::default()
+            },
+        };
+        {
+            let mut input = tray_input.lock().unwrap_or_else(PoisonError::into_inner);
+            input.board = board;
+        }
+        let tray_weak = tray.clone();
+        let tray_input = tray_input.clone();
+        if let Err(err) = tray_weak.upgrade_in_event_loop(move |tray| {
+            tray::apply_input(&tray, &tray_input);
+        }) {
+            error!(error = %err, "deliver the board needs to the tray");
+        }
         let rows = match result {
             Ok(view) => Some((
                 view.rows

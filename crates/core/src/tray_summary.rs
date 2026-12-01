@@ -18,8 +18,18 @@ pub struct TrayEntry {
     pub host_label: Option<String>,
 }
 
+/// The board's contribution to the tray as plain values: whether a `[board]`
+/// section exists, whether its last read succeeded, and how many needs it
+/// holds. `needs` counts only while `connected`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct BoardCounts {
+    pub configured: bool,
+    pub connected: bool,
+    pub needs: usize,
+}
+
 /// What the tray shows. Ended and no-agent-state sessions never drive it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TraySummary {
     /// Most urgent state present (needs owner > idle > working); `None` when
     /// every session is ended, has no agent state, or there are none.
@@ -32,6 +42,8 @@ pub struct TraySummary {
     pub entries: Vec<TrayEntry>,
     /// Remote hosts that are not connected; their rows are not counted.
     pub unreachable_hosts: usize,
+    /// The board's contribution; all-default without a `[board]` section.
+    pub board: BoardCounts,
 }
 
 impl TraySummary {
@@ -83,7 +95,20 @@ impl TraySummary {
             working,
             entries,
             unreachable_hosts,
+            board: BoardCounts::default(),
         }
+    }
+
+    /// Adds the board's needs to the counts. A configured but disconnected
+    /// board adds nothing (like an unreachable host); so does a board with no
+    /// needs, and without a `[board]` section the summary is unchanged.
+    pub fn with_board(mut self, board: BoardCounts) -> Self {
+        self.board = board;
+        if board.configured && board.connected && board.needs > 0 {
+            self.needs_owner += board.needs;
+            self.urgent = Some(OwnerState::NeedsOwner);
+        }
+        self
     }
 }
 
@@ -191,6 +216,62 @@ mod tests {
         let back = TraySummary::from_rows(&[lost], 0);
         assert_eq!(back.needs_owner, 1);
         assert_eq!(back.entries[0].host_label.as_deref(), Some("box"));
+    }
+
+    #[test]
+    fn board_needs_add_to_the_count() {
+        let rows = [row("1", "a", OwnerState::Working, None)];
+        let summary = TraySummary::from_rows(&rows, 0).with_board(BoardCounts {
+            configured: true,
+            connected: true,
+            needs: 2,
+        });
+        assert_eq!(summary.needs_owner, 2);
+        assert_eq!(summary.urgent, Some(OwnerState::NeedsOwner));
+        assert_eq!(summary.board.needs, 2);
+    }
+
+    #[test]
+    fn board_need_is_the_most_urgent() {
+        let rows = [
+            row("1", "a", OwnerState::Idle, None),
+            row("2", "b", OwnerState::Working, None),
+        ];
+        let summary = TraySummary::from_rows(&rows, 0).with_board(BoardCounts {
+            configured: true,
+            connected: true,
+            needs: 1,
+        });
+        assert_eq!(summary.urgent, Some(OwnerState::NeedsOwner));
+        assert_eq!(summary.needs_owner, 1);
+    }
+
+    #[test]
+    fn disconnected_board_adds_nothing() {
+        let rows = [row("1", "a", OwnerState::Idle, None)];
+        let plain = TraySummary::from_rows(&rows, 0);
+        let summary = plain.clone().with_board(BoardCounts {
+            configured: true,
+            connected: false,
+            needs: 3,
+        });
+        assert_eq!(summary.needs_owner, plain.needs_owner);
+        assert_eq!(summary.urgent, plain.urgent);
+        assert!(!summary.board.connected);
+    }
+
+    #[test]
+    fn no_board_or_no_needs_leaves_the_summary() {
+        let rows = [row("1", "a", OwnerState::NeedsOwner, None)];
+        let plain = TraySummary::from_rows(&rows, 0);
+        assert_eq!(plain.clone().with_board(BoardCounts::default()), plain);
+        let empty = plain.clone().with_board(BoardCounts {
+            configured: true,
+            connected: true,
+            needs: 0,
+        });
+        assert_eq!(empty.needs_owner, plain.needs_owner);
+        assert_eq!(empty.urgent, plain.urgent);
     }
 
     #[test]

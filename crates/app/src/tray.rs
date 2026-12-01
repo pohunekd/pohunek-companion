@@ -1,7 +1,11 @@
 //! Maps the core tray summary to the Slint tray component: icon pixels,
 //! tooltip text, and menu entries.
 
-use pohunek_companion_core::{OwnerState, TrayEntry, TraySummary, clip_display};
+use std::sync::{Arc, Mutex, PoisonError};
+
+use pohunek_companion_core::{
+    BoardCounts, BoardRowView, OwnerState, TrayEntry, TraySummary, clip_display,
+};
 use slint::{Color, Image, Rgba8Pixel, SharedPixelBuffer};
 
 use crate::{Theme, Tray, TrayEntryData};
@@ -28,6 +32,63 @@ const MAX_ICON_DIGIT: usize = 9;
 
 /// Menu text when the daemon is followed and no session needs the owner.
 const EMPTY_LABEL: &str = "No sessions need you";
+
+/// Tooltip and menu text while the local daemon is not connected.
+pub const OFFLINE_REASON: &str = "Not connected to the daemon";
+
+/// The board's tray input: whether a `[board]` section exists, whether its
+/// last read succeeded, the needs it reports, and the rows the section holds
+/// (plain, already sanitized). Shared by the poller and the daemon follower.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BoardTray {
+    pub configured: bool,
+    pub connected: bool,
+    pub needs: usize,
+    pub rows: Vec<BoardRowView>,
+}
+
+impl BoardTray {
+    fn counts(&self) -> BoardCounts {
+        BoardCounts {
+            configured: self.configured,
+            connected: self.connected,
+            needs: self.needs,
+        }
+    }
+}
+
+/// The tray's inputs, written by the daemon follower (`sessions`) and the
+/// board poller (`board`), so either can refresh the tray without waiting for
+/// the other.
+#[derive(Debug, Clone)]
+pub struct TrayInput {
+    pub sessions: TraySummary,
+    pub board: BoardTray,
+    /// True while the local daemon is down; the tray then stays offline
+    /// whatever the board reports.
+    pub offline: bool,
+}
+
+/// The shared tray inputs, one lock for both writers.
+pub type SharedTrayInput = Arc<Mutex<TrayInput>>;
+
+impl Default for TrayInput {
+    fn default() -> Self {
+        Self {
+            sessions: TraySummary::default(),
+            board: BoardTray::default(),
+            // The daemon has not reported yet, so the tray starts offline.
+            offline: true,
+        }
+    }
+}
+
+impl TrayInput {
+    /// The summary the tray shows: the sessions plus the board's needs.
+    fn summary(&self) -> TraySummary {
+        self.sessions.clone().with_board(self.board.counts())
+    }
+}
 
 fn state_color(tray: &Tray, urgent: Option<OwnerState>) -> Color {
     let theme = tray.global::<Theme<'_>>();
@@ -172,14 +233,21 @@ fn icon(tray: &Tray, summary: &TraySummary) -> Image {
 }
 
 fn tooltip(summary: &TraySummary) -> String {
-    let counts = format!(
+    let mut text = format!(
         "{} need you, {} idle, {} working",
         summary.needs_owner, summary.idle, summary.working
     );
+    if summary.board.configured {
+        if !summary.board.connected {
+            text.push_str(", board unreachable");
+        } else if summary.board.needs > 0 {
+            text.push_str(&format!(", {} on the board", summary.board.needs));
+        }
+    }
     match summary.unreachable_hosts {
-        0 => counts,
-        1 => format!("{counts}, 1 host unreachable"),
-        n => format!("{counts}, {n} hosts unreachable"),
+        0 => text,
+        1 => format!("{text}, 1 host unreachable"),
+        n => format!("{text}, {n} hosts unreachable"),
     }
 }
 
@@ -191,10 +259,11 @@ fn entry_label(entry: &TrayEntry) -> String {
     }
 }
 
-/// Applies `summary` to the tray: icon, tooltip, and the needs-owner entries.
-pub fn apply(tray: &Tray, summary: &TraySummary) {
+/// Applies `summary` and the board's rows to the tray: icon, tooltip, and the
+/// needs-owner and board entries (a board entry without a target is disabled).
+fn apply(tray: &Tray, summary: &TraySummary, board: &BoardTray) {
     let max_chars = tray.global::<Theme<'_>>().get_tray_label_max_chars().max(1) as usize;
-    let entries: Vec<TrayEntryData> = summary
+    let mut entries: Vec<TrayEntryData> = summary
         .entries
         .iter()
         .map(|entry| TrayEntryData {
@@ -202,12 +271,35 @@ pub fn apply(tray: &Tray, summary: &TraySummary) {
             host: entry.key.host.clone().into(),
             id: entry.key.session_id.clone().into(),
             attach_refusal: entry.attach_refusal.clone().unwrap_or_default().into(),
+            board: false,
+            enabled: true,
         })
         .collect();
+    if board.configured && board.connected {
+        entries.extend(board.rows.iter().map(|row| TrayEntryData {
+            label: clip_display(&row.title, max_chars).into(),
+            host: String::new().into(),
+            id: row.id.clone().into(),
+            attach_refusal: String::new().into(),
+            board: true,
+            enabled: row.target.is_some(),
+        }));
+    }
     tray.set_tray_icon(icon(tray, summary));
     tray.set_tray_tooltip(tooltip(summary).into());
     tray.set_entries(slint::ModelRc::new(slint::VecModel::from(entries)));
     tray.set_empty_label(EMPTY_LABEL.into());
+}
+
+/// Applies the shared inputs to the tray. Takes the same lock the writers use,
+/// so a board read and a session update always see the latest of both.
+pub fn apply_input(tray: &Tray, input: &SharedTrayInput) {
+    let input = input.lock().unwrap_or_else(PoisonError::into_inner);
+    if input.offline {
+        apply_offline(tray, OFFLINE_REASON);
+        return;
+    }
+    apply(tray, &input.summary(), &input.board);
 }
 
 /// Shows that no session data is current: grey icon, no entries, and the
