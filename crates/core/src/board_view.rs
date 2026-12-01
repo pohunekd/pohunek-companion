@@ -75,6 +75,15 @@ fn row_view(need: &BoardNeed, board_url: &str, max_chars: usize) -> BoardRowView
     }
 }
 
+/// The board page of a question the answer dialog opens after the board
+/// changed it. The id was checked when the dialog fetched its form.
+pub fn question_target(board_url: &str, id: &str) -> Option<String> {
+    let base = board_url.trim_end_matches('/');
+    is_question_id(id)
+        .then(|| format!("{base}/#question={id}"))
+        .filter(|target| is_openable_url(target))
+}
+
 /// `^r-[0-9a-f]+$`: the only request ids the companion opens.
 pub fn is_request_id(id: &str) -> bool {
     id.strip_prefix("r-").is_some_and(|hex| {
@@ -176,6 +185,13 @@ mod tests {
                 None,
                 "{bad:?}"
             );
+        }
+        assert_eq!(
+            question_target(url, "q-1a08").as_deref(),
+            Some("http://127.0.0.1:8123/#question=q-1a08")
+        );
+        for bad in ["q-", "q-1A", "q-1&x=y", "q-1 2", "r-2b01"] {
+            assert_eq!(question_target(url, bad), None, "{bad:?}");
         }
         assert_eq!(
             open_target(url, &need("p-1", NeedKind::Other("poll".to_owned()))),

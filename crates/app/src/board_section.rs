@@ -7,20 +7,21 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use pohunek_companion_core::{
     BoardClient, BoardConfig, BoardError, BoardProblem, BoardSectionView, OpenConfig, TokenStatus,
-    board_status_line, open_board_page,
+    board_status_line, is_question_id, open_board_page,
 };
 use slint::{ComponentHandle, ModelRc, VecModel};
 use tracing::{error, info, warn};
 
 use crate::tray::{self, SharedTrayInput};
-use crate::{AppWindow, BoardRowData, Tray};
+use crate::{AppWindow, BoardRowData, Tray, launch};
 
-/// What the open handler needs from the latest read: the target of each row
-/// by id, and whether the board is connected.
+/// What the open and answer handlers need from the latest read: each row's
+/// target by id, whether the companion can answer it, and whether the board
+/// is connected.
 #[derive(Default)]
 struct OpenState {
     connected: bool,
-    targets: Vec<(String, Option<String>)>,
+    rows: Vec<(String, bool, Option<String>)>,
 }
 
 type SharedOpenState = Arc<Mutex<OpenState>>;
@@ -59,6 +60,24 @@ pub fn install(
             }
         });
     }
+    {
+        let state = state.clone();
+        let name = board.name.clone();
+        window.on_board_answer(move |id| {
+            let id = id.to_string();
+            match answer_row(&state, &id) {
+                Ok(()) => {
+                    info!(board = %name, item = %id, "board answer requested from the row");
+                    if let Err(reason) = launch::spawn_answer(&id) {
+                        warn!(board = %name, item = %id, reason, "cannot start the answer dialog");
+                    }
+                }
+                Err(reason) => {
+                    warn!(board = %name, item = %id, reason, "board answer refused");
+                }
+            }
+        });
+    }
     let weak = window.as_weak();
     let spawned = std::thread::Builder::new()
         .name("board-poll".to_owned())
@@ -75,13 +94,36 @@ fn board_target(state: &SharedOpenState, id: &str) -> Result<String, &'static st
         return Err("the board is not connected");
     }
     state
-        .targets
+        .rows
         .iter()
-        .find(|(row, _)| row == id)
+        .find(|(row, _, _)| row == id)
         .ok_or("the row is gone")?
-        .1
+        .2
         .clone()
         .ok_or("the row has no board page")
+}
+
+/// Accepts an answer request only for a row the latest read said is
+/// answerable, and only for a checked question id: the dialog process gets
+/// the id on its command line.
+fn answer_row(state: &SharedOpenState, id: &str) -> Result<(), &'static str> {
+    let state = state.lock().unwrap_or_else(PoisonError::into_inner);
+    if !state.connected {
+        return Err("the board is not connected");
+    }
+    let answerable = state
+        .rows
+        .iter()
+        .find(|(row, _, _)| row == id)
+        .map(|(_, answerable, _)| *answerable)
+        .ok_or("the row is gone")?;
+    if !answerable {
+        return Err("the row is not answerable in the companion");
+    }
+    if !is_question_id(id) {
+        return Err("the question id is malformed");
+    }
+    Ok(())
 }
 
 /// Runs the opener on a background thread (the launcher waits out its
@@ -244,10 +286,10 @@ impl Poller {
             let mut state = state.lock().unwrap_or_else(PoisonError::into_inner);
             state.connected = result.is_ok();
             if let Ok(view) = result {
-                state.targets = view
+                state.rows = view
                     .rows
                     .iter()
-                    .map(|row| (row.id.clone(), row.target.clone()))
+                    .map(|row| (row.id.clone(), row.answerable, row.target.clone()))
                     .collect();
             }
         }

@@ -347,6 +347,18 @@ component ActionIcon inherits Rectangle {
         stroke: root.tint;
         stroke-width: Theme.action-icon-stroke;
     }
+    // A check mark: the companion answers the row itself.
+    if root.kind == "answer": Path {
+        x: (parent.width - root.glyph) / 2;
+        y: (parent.height - root.glyph) / 2;
+        width: root.glyph;
+        height: root.glyph;
+        viewbox-width: 12;
+        viewbox-height: 12;
+        commands: "M 1.5 6.5 L 4.5 9.5 L 10.5 2.5";
+        stroke: root.tint;
+        stroke-width: Theme.action-icon-stroke;
+    }
 }
 
 component SessionRow inherits Rectangle {
@@ -874,7 +886,10 @@ component BoardRow inherits Rectangle {
     // action.
     in property <bool> connected;
     callback open();
+    // Opens the answer dialog; only wired for answerable rows.
+    callback answer();
     property <bool> actionable: root.connected && root.data.can-open;
+    property <bool> answerable: root.actionable && root.data.answerable;
 
     height: Theme.row-height;
     background: Theme.row;
@@ -886,11 +901,21 @@ component BoardRow inherits Rectangle {
         mouse-cursor: root.actionable ? pointer : default;
         accessible-role: button;
         accessible-label: root.data.title;
-        clicked => { root.open(); }
+        clicked => {
+            if root.answerable {
+                root.answer();
+            } else {
+                root.open();
+            }
+        }
     }
 
     if root.actionable: row-menu := ContextMenuArea {
         Menu {
+            if root.answerable: MenuItem {
+                title: "Answer";
+                activated => { root.answer(); }
+            }
             MenuItem {
                 title: "Open on board";
                 activated => { root.open(); }
@@ -919,8 +944,13 @@ component BoardRow inherits Rectangle {
         }
     }
 
+    // An element inside `if` cannot be referenced from outside, so the
+    // answer icon is always here and only its visibility and width follow
+    // the row's verdict (like SessionRow's icons).
+    property <string> active-tip: answer-touch.hovered ? answer-touch.tip
+        : open-touch.hovered ? open-touch.tip : "";
     action-strip := Rectangle {
-        visible: root.actionable && (row-touch.has-hover || open-touch.hovered);
+        visible: root.actionable && (row-touch.has-hover || answer-touch.hovered || open-touch.hovered);
         x: root.width - self.width;
         y: 0;
         width: strip-layout.preferred-width;
@@ -928,6 +958,13 @@ component BoardRow inherits Rectangle {
         background: root.background;
         border-radius: Theme.row-radius;
         strip-layout := HorizontalLayout {
+            answer-touch := ActionIcon {
+                visible: root.answerable;
+                width: root.answerable ? Theme.action-icon-size : 0px;
+                kind: "answer";
+                tip: "Answer";
+                activated => { root.answer(); }
+            }
             open-touch := ActionIcon {
                 kind: "link";
                 tip: "Open on board";
@@ -936,14 +973,14 @@ component BoardRow inherits Rectangle {
         }
     }
     action-tip := Rectangle {
-        visible: action-strip.visible && open-touch.hovered;
+        visible: action-strip.visible && root.active-tip != "";
         x: root.width - action-strip.width - self.width;
         y: 0;
         width: tip-text.preferred-width + 2 * Theme.action-tip-padding;
         height: Theme.row-height;
         background: root.background;
         tip-text := Text {
-            text: open-touch.tip;
+            text: root.active-tip;
             color: Theme.text;
             font-size: Theme.detail-font-size;
             vertical-alignment: center;
@@ -961,6 +998,7 @@ component BoardSection inherits VerticalLayout {
     in property <bool> collapsed;
     callback toggle-collapse();
     callback open(string);
+    callback answer(string);
 
     spacing: Theme.row-spacing;
     alignment: start;
@@ -980,6 +1018,7 @@ component BoardSection inherits VerticalLayout {
             data: row;
             connected: root.connected;
             open => { root.open(row.id); }
+            answer => { root.answer(row.id); }
         }
         if root.more > 0: more-text := Text {
             text: root.more + " more on the board";
@@ -1645,6 +1684,8 @@ export component AppWindow inherits Window {
     callback board-collapse-changed(bool);
     // Opens the board page of the row with this id.
     callback board-open(string);
+    // Opens the answer dialog for the answerable row with this id.
+    callback board-answer(string);
     // Why the layout file could not be used or saved; empty when it works.
     in property <string> layout-error;
     // Why logging is unavailable; empty when log output is working.
@@ -2102,6 +2143,7 @@ export component AppWindow inherits Window {
                         root.board-collapse-changed(root.board-collapsed);
                     }
                     open(id) => { root.board-open(id); }
+                    answer(id) => { root.board-answer(id); }
                 }
                 for group in root.groups: VerticalLayout {
                     spacing: Theme.row-spacing;
@@ -2216,6 +2258,7 @@ export component AppWindow inherits Window {
                             root.board-collapse-changed(root.board-collapsed);
                         }
                         open(id) => { root.board-open(id); }
+                        answer(id) => { root.board-answer(id); }
                     }
                 }
             }

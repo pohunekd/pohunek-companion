@@ -14,6 +14,7 @@
 #   scripts/ui-agent board-needs [ARGS...]           `pohunek-companion board needs` with the isolated config
 #   scripts/ui-agent board-log                       print the board stub's request log
 #   scripts/ui-agent board-restart [MODE]            restart the board stub in MODE (default ok), same port and token
+#   scripts/ui-agent board-edit QUESTION-ID          edit a stub question's title in place, so its item etag changes
 #   scripts/ui-agent remote-route                    print the synthetic remote host's route
 #   scripts/ui-agent remote-stop                     stop only the remote daemon (a lost host)
 #   scripts/ui-agent remote-start                    start it again with the same sessions
@@ -1364,6 +1365,26 @@ stop_board_stub() {
     [ "${1:-}" = keep ] || rm -rf "$dir"
 }
 
+# Edits one question's title in the running stub, so its item etag changes
+# while the item stays open. The token reaches curl through a header on
+# stdin, never as an argument.
+board_edit() {
+    local id=${1:-} dir base out status
+    [ $# -eq 1 ] || die "board-edit takes one question id"
+    [[ $id =~ ^q-[0-9a-f]+$ ]] || die "board-edit needs a question id like q-1a01"
+    dir=$(board_dir)
+    base=$(cat "$dir/base-url")
+    out=$(printf 'Authorization: Bearer %s\n' "$(cat "$dir/token")" |
+        curl -sS -H @- -w '\n%{http_code}' -X POST "$base/board-stub/edit/$id") ||
+        die "board-edit: the stub did not answer"
+    status=${out##*$'\n'}
+    case $status in
+        200) echo "board-edit: edited $id, its item etag changed" ;;
+        404) die "board-edit: the stub holds no question $id" ;;
+        *) die "board-edit: HTTP $status: ${out%$'\n'*}" ;;
+    esac
+}
+
 # Restarts the board stub in mode $1 on the same port with the same token.
 board_restart() {
     local mode=${1:-ok} dir iso port delay=""
@@ -1766,6 +1787,7 @@ case $cmd in
         cat "$board_log_dir/requests.log"
         ;;
     board-needs) board_cli needs "$@" ;;
+    board-edit) board_edit "$@" ;;
     board-restart) board_restart "$@" ;;
     pohunek)
         # Only ever the isolated daemon: without an isolated run there is
