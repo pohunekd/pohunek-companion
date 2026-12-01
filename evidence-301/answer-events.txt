@@ -1,0 +1,19 @@
+Excerpt of the app's JSON log (scripts/ui-agent log) from the verification
+run: the dialog's answer events. Synthetic data only.
+
+{"timestamp":"2026-12-01T09:36:52.067052Z","level":"INFO","fields":{"message":"board answer send requested from the dialog","item":"q-1a01"},"target":"pohunek_companion::answer"}
+{"timestamp":"2026-12-01T09:36:52.068247Z","level":"INFO","fields":{"message":"board answer sent","board":"stub","item":"q-1a01","elapsed_ms":0},"target":"pohunek_companion_core::board_client"}
+{"timestamp":"2026-12-01T09:40:12.995622Z","level":"INFO","fields":{"message":"board answer send requested from the dialog","item":"q-1a01"},"target":"pohunek_companion::answer"}
+{"timestamp":"2026-12-01T09:40:12.997267Z","level":"WARN","fields":{"message":"board answer failed","item":"q-1a01","error":"the question changed on the board since it was read (412); answer it there or reload it here"},"target":"pohunek_companion::answer"}
+{"timestamp":"2026-12-01T09:42:59.798572Z","level":"WARN","fields":{"message":"board answer failed","item":"q-1a02","error":"the question is no longer open on the board (404)"},"target":"pohunek_companion::answer"}
+
+The sidebar row click that opens the dialog:
+
+{"timestamp":"2026-12-01T09:45:42.797673Z","level":"INFO","fields":{"message":"board answer requested from the row","board":"stub","item":"q-1a01"},"target":"pohunek_companion::board_section"}
+{"timestamp":"2026-12-01T09:45:42Z","level":"INFO","fields":{"message":"answer dialog started"},"target":"pohunek_companion::answer"}
+{"timestamp":"2026-12-01T09:45:42.857567Z","level":"INFO","fields":{"message":"board question shown","item":"q-1a01","elapsed_ms":56},"target":"pohunek_companion::answer"}
+
+Clicking a non-answerable row (q-1a05) instead opened the board page:
+
+{"timestamp":"2026-12-01T09:44:45.441Z","level":"INFO","fields":{"message":"board item open requested from the row","board":"stub","item":"q-1a05"},"target":"pohunek_companion::board_section"}
+{"timestamp":"2026-12-01T09:44:45.441Z","level":"INFO","fields":{"message":"open","kind":"board","target":"http://127.0.0.1:33499/#question=q-1a05","program":"/usr/bin/true","outcome":"launched"},"target":"pohunek_companion::main"}
