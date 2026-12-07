@@ -249,17 +249,23 @@ iso_dir_is_ours() {
 # The runtime directory of an isolated run (its XDG_RUNTIME_DIR): the short
 # directory under the resolved /tmp that `start` recorded in
 # `$state/isolated-run-dir`, or the `run` directory of the isolated directory
-# when the run predates that record.
+# when the run predates that record. It prints nothing for a record this script
+# did not create.
 iso_run_dir() {
-    local iso=$1 run=""
+    local iso=$1 run="" candidate
     [ ! -f "$iso_run_file" ] || run=$(cat "$iso_run_file")
     case $run in
-        /*) printf '%s\n' "$run" ;;
+        /*) candidate=$run ;;
         *)
             [ -n "$iso" ] || return 0
-            printf '%s/run\n' "$iso"
+            candidate=$iso/run
             ;;
     esac
+    if run_dir_is_ours "$candidate"; then
+        printf '%s\n' "$candidate"
+    else
+        echo "ui-agent: ignoring an invalid runtime directory record: $candidate" >&2
+    fi
 }
 
 # Creates the runtime directory of an isolated run and prints it. It lives
@@ -770,6 +776,8 @@ find_daemon_bin() {
 isolated_env() {
     local iso=$1 run
     run=$(iso_run_dir "$iso")
+    # A missing or rejected record points at a path that holds no socket, never at an inherited runtime dir.
+    [ -n "$run" ] || run=$iso/run-invalid
     echo "XDG_RUNTIME_DIR=$run"
     echo "XDG_STATE_HOME=$iso/state"
     echo "XDG_CONFIG_HOME=$iso/config"
@@ -848,6 +856,7 @@ start_tampered_mirror() {
     printf '%s  %s\n' "$flipped${hash:1}" "$name" >"$dir/$name.sha256"
     port=$(free_port)
     run=$(iso_run_dir "$iso")
+    [ -n "$run" ] || die "the isolated runtime directory record is missing or invalid"
     (
         cd "$iso/mirror"
         exec env "XDG_RUNTIME_DIR=$run" perl -MPOSIX -e 'POSIX::setsid() == -1 and die qq(setsid: $!); exec @ARGV' python3 -I -m http.server "$port" \
@@ -894,6 +903,7 @@ STUB
 start_refusing_socket() {
     local iso=$1 run
     run=$(iso_run_dir "$iso")
+    [ -n "$run" ] || die "the isolated runtime directory record is missing or invalid"
     mkdir -p "$run/pohunek" && chmod 700 "$run/pohunek" || return 1
     (
         cd "$iso/work"
@@ -1130,6 +1140,7 @@ start_isolated_daemon() {
 each_isolated_pid() {
     local iso=$1 pid_dir run
     run=$(iso_run_dir "$iso")
+    [ -n "$run" ] || return 0
     for pid_dir in /proc/[0-9]*; do
         if { tr '\0' '\n' <"$pid_dir/environ"; } 2>/dev/null | grep -qxF "XDG_RUNTIME_DIR=$run"; then
             echo "${pid_dir#/proc/}"
@@ -1161,8 +1172,9 @@ stop_isolated_daemon() {
         return 0
     fi
     local -a envs
+    local run; run=$(iso_run_dir "$iso")
     mapfile -t envs < <(isolated_env "$iso")
-    if [ -S "$(iso_run_dir "$iso")/pohunek/daemon.sock" ]; then
+    if [ -n "$run" ] && [ -S "$run/pohunek/daemon.sock" ]; then
         env "${envs[@]}" "$cli" session list --json 2>/dev/null | jq -r '.. | objects | select(has("id")) | .id' 2>/dev/null |
             xargs -r -P "$session_parallelism" -I{} env "${envs[@]}" "$cli" session rm {} >/dev/null 2>>"$iso/session-rm.log" || true
     fi
@@ -1484,6 +1496,7 @@ start_board_stub() {
     mkdir -p "$dir" && chmod 700 "$dir" || return 1
     : >"$dir/url"
     run=$(iso_run_dir "$iso")
+    [ -n "$run" ] || die "the isolated runtime directory record is missing or invalid"
     (
         cd "$dir"
         exec env "XDG_RUNTIME_DIR=$run" perl -MPOSIX -e 'POSIX::setsid() == -1 and die qq(setsid: $!); exec @ARGV' \
@@ -1759,6 +1772,7 @@ start() {
     fi
     local run=""
     [ -z "$iso" ] || run=$(iso_run_dir "$iso")
+    [ -z "$iso" ] || [ -n "$run" ] || die "the isolated runtime directory record is missing or invalid"
     case $setup_state in
         install | install-tampered)
             # No `pohunek` may be found: only the system directories.
