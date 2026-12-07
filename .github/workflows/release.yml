@@ -8,8 +8,9 @@ name: Release
 #
 # Jobs:
 #   prepare        resolves the version and requires it to equal the workspace one.
-#   build          runs the gate set (a tag push runs no CI), builds, packages,
-#                  smoke-tests and uploads the Linux archive and its checksum.
+#   build          runs the gate set (a tag push runs no CI), builds, checks the
+#                  binary size, packages, smoke-tests and uploads the Linux
+#                  archive and its checksum.
 #   stage-macos    builds the release binary and assembles the unsigned app
 #                  bundle tree; runs on macos-15 (arm64).
 #   package-macos  a fresh runner checks the staged tree, ad-hoc signs and
@@ -167,6 +168,8 @@ jobs:
         run: scripts/gates
       - name: Build
         run: cargo build --release --locked -p pohunek-companion
+      - name: Check the binary size
+        run: scripts/release-size-check target/release/pohunek-companion
       - name: Package
         run: |
           set -euo pipefail
