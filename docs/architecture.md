@@ -32,8 +32,9 @@ CPU.
   drag and drop (`DragArea`/`DropArea`), and the tray (`SystemTrayIcon`:
   StatusNotifierItem on Linux, `NSStatusItem` on macOS). The Slint
   Royalty-free License requires attribution: the app shows an "About Slint"
-  entry. Release profile: fat LTO, `opt-level = "s"`, `panic = "abort"`. See
-  "Renderer and release profile" for the measurements behind the choice.
+  entry. Release profile: fat LTO, `opt-level = "s"`, `panic = "abort"`; the
+  Linux release binary is 20.7 MB against a 25 MB target. See "Renderer and
+  release profile" for the measurements behind the choice.
 - `pohunek-client`, pinned to a Pohunek git tag, as the protocol dependency,
   and `pohunek-assistant` at the same tag for starting assistant sessions.
 
@@ -890,6 +891,27 @@ companion is an owner-only tool and this is a deliberate omission. With
 `panic = "abort"` a panic on any thread ends the process instead of only that
 thread.
 
+Linux release target: **25 MB**, measured 20.7 MB (20,669,344 B on `main`).
+macOS is not measured at these revisions. The size tracks the features, so the
+budget follows a per-tag measurement:
+
+| Revision | Linux release binary |
+| --- | --- |
+| `v0.1.0` | 15,888,048 B |
+| `v0.1.10` | 19,652,160 B |
+| `main` | 20,669,344 B |
+
+74 % of the growth from the M1 UI to `main` is `.text`, and the larger part of
+it is the app's own and Slint-generated UI code (1.38 MB generated) rather than
+a removable dependency. The largest additions are the installer's TLS stack
+(`ureq`, `rustls`, `ring`) at 712 KiB of `.text`, `pohunek-assistant` at
+483 KiB, `clap` with its completions at 256 KiB, and the secret-service keyring
+at 226 KiB. Profile and feature variants were measured and none reaches 15 MB:
+`opt-level = "z"` gives 19.08 MB, a Wayland-only Slint backend 20.10 MB, and
+both together 18.55 MB. The target is 25 MB because that leaves headroom for
+the planned M5 board work while staying close enough to the measured size to
+show a regression of several megabytes when it is measured (#315).
+
 Measured on the real M1 UI (release builds of `main` at 03be559 with only the
 profile and feature changes). Linux ran in a nested headless sway against the
 owner's busy daemon (79 sessions) and against an isolated daemon with no
@@ -900,9 +922,9 @@ sessions; RSS and CPU were sampled 300 s after start, CPU over the next 60 s.
 | femtovg, no `accessibility`, thin LTO, `s`, abort | 15.3 MB | 94.0 MB | 0.32 % | 83.9 MB | 0.00 % |
 | **software, no `accessibility`, fat LTO, `s`, abort** | **13.6 MB** | **29.6 MB** | **0.20 %** | **21.6 MB** | **0.00 %** |
 
-The same software build with thin LTO is 15.5 MB, which misses the 15 MB
-target; `opt-level = "z"` with fat LTO gives 12.7 MB but trades speed for 0.8
-MB the target does not need. Clean `cargo build --release` takes 63 s on
+The same software build with thin LTO is 15.5 MB and `opt-level = "z"` with fat
+LTO 12.7 MB; the committed `s` sits between them and keeps more speed than `z`
+for 0.8 MB. Clean `cargo build --release` takes 63 s on
 Linux (24 cores).
 
 | Variant (macOS arm64, host zajcaair) | Binary | RSS | Physical footprint | CPU |
