@@ -7,12 +7,12 @@ on:
     branches: [main]
   workflow_dispatch:
 
-# A newer push to the same PR cancels its older run; main runs are never
-# cancelled so every merge commit gets a result. A label change re-runs the
-# same head and must not cancel the run that is still producing its results.
+# Any newer pull request event (push, label change, reopen) cancels the PR's
+# older run, whose `ci` then ends cancelled; main runs are never cancelled so
+# every merge commit gets a result.
 concurrency:
   group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.action != 'labeled' && github.event.action != 'unlabeled' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -25,6 +25,8 @@ env:
   APT_HTTP_TIMEOUT: "30"
   APT_ATTEMPTS: "3"
   APT_RETRY_DELAY: "20"
+  # Seconds the `ci` job of a cancelled run waits for its own force-cancel to stop it.
+  FORCE_CANCEL_WAIT_SECS: "120"
 
 jobs:
   changes:
@@ -140,6 +142,9 @@ jobs:
     needs: [changes, linux, changelog, macos]
     if: always()
     runs-on: ubuntu-24.04
+    # Only for the force-cancel call of a cancelled run; the job checks out no code.
+    permissions:
+      actions: write
     steps:
       # `abandoned` means GitHub never gave the job a runner, or lost it: the
       # job has no log, and a macos-15 job then carries the annotation "not
@@ -148,6 +153,7 @@ jobs:
       # shortage does not block merging (owner decision, #317); main runs
       # macOS on every merge and fails on it. Any other abandoned job fails.
       - name: Aggregate results
+        if: ${{ !cancelled() }}
         env:
           NEEDS: ${{ toJSON(needs) }}
           EVENT: ${{ github.event_name }}
@@ -173,3 +179,22 @@ jobs:
             esac
           done <<<"$results"
           exit "$failed"
+
+      # A cancelled run (a newer event on the same PR, or a manual cancel) must
+      # not publish `ci`: a failure shows a stale red check, and a success or a
+      # skip would pass the required check before the real run finished. The
+      # force-cancel API ends this job as cancelled despite `if: always()`.
+      # Reaching the last line means it did not, so the job fails instead of passing.
+      - name: Superseded run
+        if: ${{ cancelled() }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          echo "Run cancelled; ending ci as cancelled."
+          gh api --method POST "repos/$REPO/actions/runs/$RUN_ID/force-cancel" >/dev/null
+          sleep "$FORCE_CANCEL_WAIT_SECS"
+          echo "::error::force-cancel did not stop this job within ${FORCE_CANCEL_WAIT_SECS}s; ci fails instead of passing"
+          exit 1
