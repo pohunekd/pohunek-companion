@@ -153,6 +153,15 @@ show the owner's real sessions (names, ids, working directories, Work links).
   daemon. `scripts/ui-agent stop` stops the app, the daemon, and its
   sessions and deletes the directory. Everything published comes from this
   mode.
+- `UI_AGENT_TMPDIR` names the root the isolated directory is created under
+  instead of the resolved `/tmp`: an absolute path, created when missing. The run
+  records the root it resolved in `$UI_AGENT_DIR/isolated-root`, so `stop`
+  removes a run started with the variable without it; the deletion guards accept
+  only `<root>/ph-ui-agent.<suffix>` (and the `/tmp` form of older runs). Keep it
+  short: the daemon refuses a worker socket longer than 107 bytes on Linux (103
+  on macOS) and the longest socket of a run sits 87 bytes below the root, so the
+  root may be at most 20 characters on Linux (16 on macOS); `start` refuses a
+  longer one before the build.
 - `scripts/ui-agent start --sub-sessions` adds a sub-session tree to the four
   fixed sessions: `demo-manager` (`work.role=manager`, `manager=demo`, group
   Managers), `worker-one` and `worker-two` that it spawned (`worker-two`
