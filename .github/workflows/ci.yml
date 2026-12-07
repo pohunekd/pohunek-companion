@@ -147,11 +147,13 @@ jobs:
       actions: write
     steps:
       # A run with a `cancelled` job (a newer event on the same PR, a manual
-      # cancel, or a job timeout) must not publish `ci`: the job reads that from
-      # the needs because `cancelled()` is false in a job that starts after the
-      # cancel; the force-cancel API ends it as cancelled despite `if: always()`,
-      # and reaching the last line means it did not, so the job fails instead of
-      # passing. `abandoned` is a different result and keeps its own rule below.
+      # cancel, or a job timeout) must not publish `ci`: a failure shows a stale
+      # red check, and a success or a skip would pass the required check early.
+      # The job reads that from its needs, because `cancelled()` is not available
+      # outside `if:` and is false in a job that starts after the cancel, then
+      # force-cancels its own run, which ends it as cancelled despite
+      # `if: always()`; reaching the last line fails instead of passing.
+      # `abandoned` is a different result and keeps its own rule below.
       # `abandoned` means GitHub never gave the job a runner, or lost it: the
       # job has no log, and a macos-15 job then carries the annotation "not
       # acquired by Runner of type hosted" (macOS arm64 capacity, #307). On a
@@ -162,7 +164,6 @@ jobs:
         env:
           NEEDS: ${{ toJSON(needs) }}
           EVENT: ${{ github.event_name }}
-          RUN_CANCELLED: ${{ cancelled() }}
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           RUN_ID: ${{ github.run_id }}
@@ -171,7 +172,7 @@ jobs:
           results="$(jq -r 'to_entries[] | "\(.key) \(.value.result)"' <<<"$NEEDS")"
           echo "job results:"
           echo "$results"
-          if [ "$RUN_CANCELLED" = true ] || awk '$2 == "cancelled" {s = 1} END {exit !s}' <<<"$results"; then
+          if awk '$2 == "cancelled" {s = 1} END {exit !s}' <<<"$results"; then
             echo "Run cancelled (superseded or cancelled by hand); ending ci as cancelled."
             gh api --method POST "repos/$REPO/actions/runs/$RUN_ID/force-cancel" >/dev/null
             sleep "$FORCE_CANCEL_WAIT_SECS"
