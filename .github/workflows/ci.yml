@@ -146,6 +146,12 @@ jobs:
     permissions:
       actions: write
     steps:
+      # A run with a `cancelled` job (a newer event on the same PR, a manual
+      # cancel, or a job timeout) must not publish `ci`: the job reads that from
+      # the needs because `cancelled()` is false in a job that starts after the
+      # cancel; the force-cancel API ends it as cancelled despite `if: always()`,
+      # and reaching the last line means it did not, so the job fails instead of
+      # passing. `abandoned` is a different result and keeps its own rule below.
       # `abandoned` means GitHub never gave the job a runner, or lost it: the
       # job has no log, and a macos-15 job then carries the annotation "not
       # acquired by Runner of type hosted" (macOS arm64 capacity, #307). On a
@@ -153,15 +159,25 @@ jobs:
       # shortage does not block merging (owner decision, #317); main runs
       # macOS on every merge and fails on it. Any other abandoned job fails.
       - name: Aggregate results
-        if: ${{ !cancelled() }}
         env:
           NEEDS: ${{ toJSON(needs) }}
           EVENT: ${{ github.event_name }}
+          RUN_CANCELLED: ${{ cancelled() }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
         run: |
           set -euo pipefail
           results="$(jq -r 'to_entries[] | "\(.key) \(.value.result)"' <<<"$NEEDS")"
           echo "job results:"
           echo "$results"
+          if [ "$RUN_CANCELLED" = true ] || awk '$2 == "cancelled" {s = 1} END {exit !s}' <<<"$results"; then
+            echo "Run cancelled (superseded or cancelled by hand); ending ci as cancelled."
+            gh api --method POST "repos/$REPO/actions/runs/$RUN_ID/force-cancel" >/dev/null
+            sleep "$FORCE_CANCEL_WAIT_SECS"
+            echo "::error::force-cancel did not stop this job within ${FORCE_CANCEL_WAIT_SECS}s; ci fails instead of passing"
+            exit 1
+          fi
           failed=0
           while read -r job result; do
             case "$result" in
@@ -179,22 +195,3 @@ jobs:
             esac
           done <<<"$results"
           exit "$failed"
-
-      # A cancelled run (a newer event on the same PR, or a manual cancel) must
-      # not publish `ci`: a failure shows a stale red check, and a success or a
-      # skip would pass the required check before the real run finished. The
-      # force-cancel API ends this job as cancelled despite `if: always()`.
-      # Reaching the last line means it did not, so the job fails instead of passing.
-      - name: Superseded run
-        if: ${{ cancelled() }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-          RUN_ID: ${{ github.run_id }}
-        run: |
-          set -euo pipefail
-          echo "Run cancelled; ending ci as cancelled."
-          gh api --method POST "repos/$REPO/actions/runs/$RUN_ID/force-cancel" >/dev/null
-          sleep "$FORCE_CANCEL_WAIT_SECS"
-          echo "::error::force-cancel did not stop this job within ${FORCE_CANCEL_WAIT_SECS}s; ci fails instead of passing"
-          exit 1
