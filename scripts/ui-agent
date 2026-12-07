@@ -318,7 +318,7 @@ remove_iso_run_dir() {
 # socket: the daemon binds
 # `<runtime>/pohunek/workers/s-<26 characters>/.s<16 characters>` and renames it
 # to `control.sock`, so the staged path is the longest name the kernel sees.
-# `mktemp` gives the runtime directory a name 17 bytes below the resolved /tmp.
+# `mktemp` gives the runtime directory a name 16 bytes below the resolved /tmp.
 check_socket_paths() {
     local limit longest
     local suffix="/pohunek/workers/s-01M97WJKHSX53VRAZVKK8BRJVJ/.s0123456789abcdef"
