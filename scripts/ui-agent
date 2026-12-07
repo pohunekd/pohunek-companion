@@ -279,12 +279,8 @@ create_iso_run_dir() {
 # also matches the literal `/tmp` spelling.
 run_dir_is_ours() {
     local run=$1 root suffix default iso
-    local -a roots=("$(default_iso_root)")
     default=$(default_iso_root)
-    case ${roots[0]} in
-        "$default" | /tmp) roots+=("$default" /tmp) ;;
-    esac
-    for root in "${roots[@]}"; do
+    for root in "$default" /tmp; do
         case $run in
             "$root/$iso_run_prefix."*) suffix=${run#"$root/$iso_run_prefix."} ;;
             *) continue ;;
