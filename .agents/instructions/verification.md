@@ -161,7 +161,9 @@ show the owner's real sessions (names, ids, working directories, Work links).
   short: the daemon refuses a worker socket longer than 107 bytes on Linux (103
   on macOS) and the longest socket of a run sits 87 bytes below the root, so the
   root may be at most 20 characters on Linux (16 on macOS); `start` refuses a
-  longer one before the build.
+  longer one before the build. The root must be owned by the current user and
+  must not be writable by group or others unless it carries the sticky bit;
+  `start` refuses a shared root and names `UI_AGENT_TMPDIR` in the reason.
 - `scripts/ui-agent start --sub-sessions` adds a sub-session tree to the four
   fixed sessions: `demo-manager` (`work.role=manager`, `manager=demo`, group
   Managers), `worker-one` and `worker-two` that it spawned (`worker-two`

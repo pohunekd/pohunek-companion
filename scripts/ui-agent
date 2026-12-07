@@ -185,7 +185,26 @@ resolve_iso_root() {
         *) die "UI_AGENT_TMPDIR must be an absolute path: $iso_root" ;;
     esac
     mkdir -p "$iso_root" || die "cannot create UI_AGENT_TMPDIR: $iso_root"
-    (cd "$iso_root" && pwd -P) || die "cannot enter UI_AGENT_TMPDIR: $iso_root"
+    iso_root=$(cd "$iso_root" && pwd -P) || die "cannot enter UI_AGENT_TMPDIR: $iso_root"
+    [ -z "${UI_AGENT_TMPDIR:-}" ] || check_iso_root_private "$iso_root"
+    printf '%s\n' "$iso_root"
+}
+
+# Fails unless the root $1 is private to its owner: owned by the current user
+# and not writable by group or others. A sticky root is shared on purpose (/tmp
+# is one), so the sticky bit passes the check. The default /tmp is not checked.
+check_iso_root_private() {
+    local root=$1 mode
+    [ -O "$root" ] || die "UI_AGENT_TMPDIR must be owned by the current user: $root"
+    case $(uname -s) in
+        Darwin) mode=$(stat -f %Lp "$root" 2>/dev/null) || die "cannot read the permissions of UI_AGENT_TMPDIR: $root" ;;
+        *) mode=$(stat -c %a "$root" 2>/dev/null) || die "cannot read the permissions of UI_AGENT_TMPDIR: $root" ;;
+    esac
+    case $mode in
+        '' | *[!0-7]*) die "cannot read the permissions of UI_AGENT_TMPDIR: $root" ;;
+    esac
+    [ $(( 8#$mode & 01000 )) -ne 0 ] || [ $(( 8#$mode & 0022 )) -eq 0 ] ||
+        die "UI_AGENT_TMPDIR must not be writable by group or others: $root (mode $mode)"
 }
 
 # The root `start` recorded next to the isolated directory, so `stop` without
@@ -202,8 +221,8 @@ recorded_iso_root() {
 
 # Fails unless $1 is an isolated directory this script created: a
 # `ph-ui-agent.<suffix>` directly below the recorded root, with the suffix
-# limited to [A-Za-z0-9], so nothing else is ever removed. The default root keeps
-# its `/tmp` spelling, as before the root was recorded.
+# limited to [A-Za-z0-9], so nothing else is ever removed. A record that names
+# the default root also matches the literal `/tmp` spelling.
 iso_dir_is_ours() {
     local iso=$1 root suffix default
     local -a roots=("$(recorded_iso_root)")
