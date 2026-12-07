@@ -45,8 +45,9 @@
 # unit and `stop` stops that unit, which also reaches detached, non-dumpable
 # helpers whose /proc/<pid>/environ cannot be read. Without systemd (macOS) the
 # daemon runs in its own process group, which `stop` signals via the pid file.
-# In every case `stop` then reads `$iso/run/op-daemon.pid` and terminates that
-# `op daemon` if it still runs, and finally removes the directory.
+# In every case `stop` then reads the runtime directory's `op-daemon.pid` and
+# terminates that `op daemon` if it still runs, and finally removes the
+# directory.
 # `--sessions N` adds N generated sessions to the four fixed ones.
 # `--sub-sessions` adds a sub-session tree (see `sub_sessions`): a manager with
 # sub-sessions it spawned, one of them blocked and one with its own
@@ -97,10 +98,9 @@
 # UI_AGENT_TMPDIR names the root the isolated directory is created under instead
 # of /tmp: an absolute path, created when missing. `stop` reads the root recorded
 # next to the isolated directory, so it removes a run started with the variable
-# without it. Keep the root short: the daemon refuses a worker socket longer than
-# 107 bytes on Linux (103 on macOS), and the longest socket of a run is 87 bytes
-# below the root, so the root may be at most 20 characters on Linux (16 on
-# macOS).
+# without it. The root may be of any length: the daemon's sockets live in a
+# short runtime directory of their own under the resolved /tmp, not under the
+# root, and the run records it in `$UI_AGENT_DIR/isolated-run-dir`.
 #
 # `start ... -- APP_ARGS` runs the app with those arguments (for example
 # `-- new-session --project ID`). `restart` stops and starts only the app with
@@ -150,6 +150,7 @@ pidfile=$state/pid
 endpoint_file=$state/endpoint
 iso_file=$state/isolated-dir
 iso_root_file=$state/isolated-root
+iso_run_file=$state/isolated-run-dir
 remote_dest_file=$state/remote-host
 remote_iso_file=$state/remote-isolated-dir
 remote_port_file=$state/remote-port
@@ -157,6 +158,7 @@ remote_route_file=$state/remote-route
 daemon_pidfile=$state/daemon-pid
 daemon_scopefile=$state/daemon-scope
 iso_prefix=ph-ui-agent
+iso_run_prefix=ph-ui-run
 session_parallelism=${UI_AGENT_PARALLELISM:-8}
 cli=${POHUNEK_CLI:-pohunek}
 app_log=$state/stdout.log
@@ -244,21 +246,93 @@ iso_dir_is_ours() {
     return 1
 }
 
-# Fails unless every Unix socket of an isolated run below root $1 fits the
-# platform limit. The longest is a worker's staged control socket: the daemon
-# binds `<iso>/run/pohunek/workers/s-<26 characters>/.s<16 characters>` and
-# renames it to `control.sock`, so the staged path is the longest name the kernel
-# sees. `mktemp` gives the isolated directory a name 19 bytes below the root.
+# The runtime directory of an isolated run (its XDG_RUNTIME_DIR): the short
+# directory under the resolved /tmp that `start` recorded in
+# `$state/isolated-run-dir`, or the `run` directory of the isolated directory
+# when the run predates that record.
+iso_run_dir() {
+    local iso=$1 run=""
+    [ ! -f "$iso_run_file" ] || run=$(cat "$iso_run_file")
+    case $run in
+        /*) printf '%s\n' "$run" ;;
+        *)
+            [ -n "$iso" ] || return 0
+            printf '%s/run\n' "$iso"
+            ;;
+    esac
+}
+
+# Creates the runtime directory of an isolated run and prints it. It lives
+# directly under the resolved /tmp, so the daemon's socket paths fit no matter
+# how long UI_AGENT_TMPDIR is.
+create_iso_run_dir() {
+    local run
+    run=$(mktemp -d "$(default_iso_root)/$iso_run_prefix.XXXXXX") || return 1
+    chmod 700 "$run" || { rm -rf "$run"; return 1; }
+    printf '%s\n' "$run"
+}
+
+# Fails unless $1 is a runtime directory this script created: a
+# `ph-ui-run.<suffix>` directly below the resolved /tmp, with the suffix limited
+# to [A-Za-z0-9], or the `run` directory of an isolated directory this script
+# created (a run that predates the record). A root that names the default root
+# also matches the literal `/tmp` spelling.
+run_dir_is_ours() {
+    local run=$1 root suffix default iso
+    local -a roots=("$(default_iso_root)")
+    default=$(default_iso_root)
+    case ${roots[0]} in
+        "$default" | /tmp) roots+=("$default" /tmp) ;;
+    esac
+    for root in "${roots[@]}"; do
+        case $run in
+            "$root/$iso_run_prefix."*) suffix=${run#"$root/$iso_run_prefix."} ;;
+            *) continue ;;
+        esac
+        case $suffix in
+            '' | *[!A-Za-z0-9]*) continue ;;
+        esac
+        return 0
+    done
+    if [ -f "$iso_file" ]; then
+        iso=$(cat "$iso_file")
+        if iso_dir_is_ours "$iso" && [ "$run" = "$iso/run" ]; then
+            return 0
+        fi
+    fi
+    return 1
+}
+
+# Removes the runtime directory of the isolated run, but only one this script
+# created: a tampered record must not remove anything outside.
+remove_iso_run_dir() {
+    local iso="" run
+    [ ! -f "$iso_file" ] || iso=$(cat "$iso_file")
+    run=$(iso_run_dir "$iso")
+    [ -n "$run" ] || return 0
+    if run_dir_is_ours "$run"; then
+        rm -rf "$run"
+    else
+        echo "ui-agent: refusing to remove unexpected runtime directory: $run" >&2
+    fi
+}
+
+# Fails unless every Unix socket of an isolated run below the runtime directory
+# root $1 fits the platform limit. The longest is a worker's staged control
+# socket: the daemon binds
+# `<runtime>/pohunek/workers/s-<26 characters>/.s<16 characters>` and renames it
+# to `control.sock`, so the staged path is the longest name the kernel sees.
+# `mktemp` gives the runtime directory a name 17 bytes below the resolved /tmp.
 check_socket_paths() {
     local limit longest
-    local suffix="/run/pohunek/workers/s-01M97WJKHSX53VRAZVKK8BRJVJ/.s0123456789abcdef"
-    longest="$1/$iso_prefix.XXXXXX$suffix"
+    local suffix="/pohunek/workers/s-01M97WJKHSX53VRAZVKK8BRJVJ/.s0123456789abcdef"
+    longest="$1/$iso_run_prefix.XXXXXX$suffix"
     case $(uname -s) in
         Darwin) limit=103 ;;
         *) limit=107 ;;
     esac
     [ "${#longest}" -le "$limit" ] ||
-        die "the isolated directory below $1 leaves no room for the daemon's sockets: $longest is ${#longest} bytes, the limit is $limit; use a shorter UI_AGENT_TMPDIR"
+        die "the isolated runtime directory below $1 leaves no room for the daemon's sockets: $longest is ${#longest} bytes, the limit is $limit"
 }
 
 case $session_parallelism in
@@ -698,8 +772,9 @@ find_daemon_bin() {
 
 # The isolated XDG environment, one `KEY=value` per line.
 isolated_env() {
-    local iso=$1
-    echo "XDG_RUNTIME_DIR=$iso/run"
+    local iso=$1 run
+    run=$(iso_run_dir "$iso")
+    echo "XDG_RUNTIME_DIR=$run"
     echo "XDG_STATE_HOME=$iso/state"
     echo "XDG_CONFIG_HOME=$iso/config"
     echo "XDG_DATA_HOME=$iso/data"
@@ -712,12 +787,14 @@ isolated_env() {
 # daemon is started, except the socket that refuses every request for
 # `version-mismatch`.
 start_setup_dir() {
-    local mode=$1 iso cli_path=""
+    local mode=$1 iso cli_path="" run
     iso=$(mktemp -d "$iso_root/$iso_prefix.XXXXXX") || die "cannot create the isolated directory"
     echo "$iso" >"$iso_file"
     echo "$iso_root" >"$iso_root_file"
-    mkdir -p "$iso/run" "$iso/state" "$iso/config" "$iso/data" "$iso/cache" "$iso/bin" "$iso/home" "$iso/work" &&
-        chmod 700 "$iso" "$iso/run" ||
+    run=$(create_iso_run_dir) || { stop >/dev/null 2>&1 || true; die "cannot create the isolated runtime directory"; }
+    echo "$run" >"$iso_run_file"
+    mkdir -p "$iso/state" "$iso/config" "$iso/data" "$iso/cache" "$iso/bin" "$iso/home" "$iso/work" &&
+        chmod 700 "$iso" ||
         { stop >/dev/null 2>&1 || true; die "cannot prepare the isolated directory"; }
     write_netbird_stub "$iso/bin/netbird" ||
         { stop >/dev/null 2>&1 || true; die "cannot write the netbird stub"; }
@@ -761,7 +838,7 @@ pinned_tag() {
 # Serves a loopback mirror of the pinned release's Linux daemon archive whose
 # `.sha256` file has its first hex digit changed, and records its base URL.
 start_tampered_mirror() {
-    local iso=$1 tag version name dir hash flipped port i
+    local iso=$1 tag version name dir hash flipped port i run
     tag=$(pinned_tag)
     [ -n "$tag" ] || return 1
     version=${tag#v}
@@ -774,9 +851,10 @@ start_tampered_mirror() {
     case ${hash:0:1} in 0) flipped=1 ;; *) flipped=0 ;; esac
     printf '%s  %s\n' "$flipped${hash:1}" "$name" >"$dir/$name.sha256"
     port=$(free_port)
+    run=$(iso_run_dir "$iso")
     (
         cd "$iso/mirror"
-        exec env "XDG_RUNTIME_DIR=$iso/run" perl -MPOSIX -e 'POSIX::setsid() == -1 and die qq(setsid: $!); exec @ARGV' python3 -I -m http.server "$port" \
+        exec env "XDG_RUNTIME_DIR=$run" perl -MPOSIX -e 'POSIX::setsid() == -1 and die qq(setsid: $!); exec @ARGV' python3 -I -m http.server "$port" \
             --bind 127.0.0.1 --directory "$iso/mirror" >"$iso/mirror.log" 2>&1 </dev/null
     ) &
     for i in $(seq 1 50); do
@@ -818,11 +896,12 @@ STUB
 # Listens on the daemon socket path of the isolated run and answers every
 # request with `version_mismatch`, as a daemon of an incompatible release does.
 start_refusing_socket() {
-    local iso=$1
-    mkdir -p "$iso/run/pohunek" && chmod 700 "$iso/run/pohunek" || return 1
+    local iso=$1 run
+    run=$(iso_run_dir "$iso")
+    mkdir -p "$run/pohunek" && chmod 700 "$run/pohunek" || return 1
     (
         cd "$iso/work"
-        exec env "XDG_RUNTIME_DIR=$iso/run" perl -MPOSIX -e 'POSIX::setsid() == -1 and die qq(setsid: $!); exec @ARGV' python3 -I -c '
+        exec env "XDG_RUNTIME_DIR=$run" perl -MPOSIX -e 'POSIX::setsid() == -1 and die qq(setsid: $!); exec @ARGV' python3 -I -c '
 import json, os, socket, sys, threading
 path = os.path.join(os.environ["XDG_RUNTIME_DIR"], "pohunek", "daemon.sock")
 server = socket.socket(socket.AF_UNIX)
@@ -848,7 +927,7 @@ while True:
     ) &
     local i
     for i in $(seq 1 50); do
-        [ -S "$iso/run/pohunek/daemon.sock" ] && return 0
+        [ -S "$run/pohunek/daemon.sock" ] && return 0
         sleep 0.1
     done
     return 1
@@ -867,7 +946,10 @@ have_user_scope() {
 # still that process. Its environment is unreadable, so the pid file is the
 # only handle.
 kill_op_daemon() {
-    local pid_file=$1/run/op-daemon.pid pid i
+    local iso=$1 run pid_file pid i
+    run=$(iso_run_dir "$iso")
+    [ -n "$run" ] || return 0
+    pid_file=$run/op-daemon.pid
     [ -f "$pid_file" ] || return 0
     pid=$(cat "$pid_file" 2>/dev/null) || return 0
     case $pid in '' | *[!0-9]*) return 0 ;; esac
@@ -902,17 +984,20 @@ kill_contained() {
     fi
 }
 
-# Removes the isolated directory, but only a directory this script created.
+# Removes the runtime directory and the isolated directory, but only
+# directories this script created.
 remove_iso_dir() {
     local iso
-    [ -f "$iso_file" ] || { rm -f "$iso_root_file"; return 0; }
-    iso=$(cat "$iso_file")
-    if iso_dir_is_ours "$iso"; then
-        rm -rf "$iso"
-    else
-        echo "ui-agent: refusing to remove unexpected directory: $iso" >&2
+    remove_iso_run_dir
+    if [ -f "$iso_file" ]; then
+        iso=$(cat "$iso_file")
+        if iso_dir_is_ours "$iso"; then
+            rm -rf "$iso"
+        else
+            echo "ui-agent: refusing to remove unexpected directory: $iso" >&2
+        fi
     fi
-    rm -f "$iso_file" "$iso_root_file"
+    rm -f "$iso_file" "$iso_root_file" "$iso_run_file"
 }
 
 # Creates one synthetic session from a `name|project|meta` line.
@@ -969,15 +1054,17 @@ start_isolated_daemon() {
     need "$cli"
     need git
     local extra=$1 showcase=${2:-0}
-    local iso bin_dir daemon_bin i line project
+    local iso bin_dir daemon_bin i line project run
     local -a project_names=("${synthetic_projects[@]}")
     [ "$showcase" -eq 0 ] || project_names=("${showcase_projects[@]}")
     daemon_bin=$(find_daemon_bin) || exit 1
     iso=$(mktemp -d "$iso_root/$iso_prefix.XXXXXX") || die "cannot create the isolated directory"
     echo "$iso" >"$iso_file"
     echo "$iso_root" >"$iso_root_file"
-    mkdir -p "$iso/run" "$iso/state" "$iso/config" "$iso/data" "$iso/cache" "$iso/bin" "$iso/work" &&
-        chmod 700 "$iso" "$iso/run" &&
+    run=$(create_iso_run_dir) || { stop >/dev/null 2>&1 || true; die "cannot create the isolated runtime directory"; }
+    echo "$run" >"$iso_run_file"
+    mkdir -p "$iso/state" "$iso/config" "$iso/data" "$iso/cache" "$iso/bin" "$iso/work" &&
+        chmod 700 "$iso" &&
         ln -s "$daemon_bin" "$iso/bin/pohunekd" ||
         { stop >/dev/null 2>&1 || true; die "cannot prepare the isolated directory"; }
     write_netbird_stub "$iso/bin/netbird" ||
@@ -999,7 +1086,7 @@ start_isolated_daemon() {
     ) &
     echo $! >"$daemon_pidfile"
     for i in $(seq 1 100); do
-        [ -S "$iso/run/pohunek/daemon.sock" ] && env "${envs[@]}" "$cli" health >/dev/null 2>&1 && break
+        [ -S "$run/pohunek/daemon.sock" ] && env "${envs[@]}" "$cli" health >/dev/null 2>&1 && break
         sleep 0.2
     done
     env "${envs[@]}" "$cli" health >/dev/null 2>&1 ||
@@ -1045,9 +1132,10 @@ start_isolated_daemon() {
 # Calls `fn` with the pid of every process whose environment carries the
 # isolated XDG_RUNTIME_DIR: the daemon and its workers, nothing else.
 each_isolated_pid() {
-    local iso=$1 pid_dir
+    local iso=$1 pid_dir run
+    run=$(iso_run_dir "$iso")
     for pid_dir in /proc/[0-9]*; do
-        if { tr '\0' '\n' <"$pid_dir/environ"; } 2>/dev/null | grep -qxF "XDG_RUNTIME_DIR=$iso/run"; then
+        if { tr '\0' '\n' <"$pid_dir/environ"; } 2>/dev/null | grep -qxF "XDG_RUNTIME_DIR=$run"; then
             echo "${pid_dir#/proc/}"
         fi
     done
@@ -1072,12 +1160,13 @@ stop_isolated_daemon() {
     iso_dir_is_ours "$iso" || iso=""
     if [ -z "$iso" ] || [ ! -d "$iso" ]; then
         echo "ui-agent: ignoring an invalid isolated directory record" >&2
-        rm -f "$iso_file" "$iso_root_file" "$daemon_pidfile" "$daemon_scopefile"
+        remove_iso_run_dir
+        rm -f "$iso_file" "$iso_root_file" "$iso_run_file" "$daemon_pidfile" "$daemon_scopefile"
         return 0
     fi
     local -a envs
     mapfile -t envs < <(isolated_env "$iso")
-    if [ -S "$iso/run/pohunek/daemon.sock" ]; then
+    if [ -S "$(iso_run_dir "$iso")/pohunek/daemon.sock" ]; then
         env "${envs[@]}" "$cli" session list --json 2>/dev/null | jq -r '.. | objects | select(has("id")) | .id' 2>/dev/null |
             xargs -r -P "$session_parallelism" -I{} env "${envs[@]}" "$cli" session rm {} >/dev/null 2>>"$iso/session-rm.log" || true
     fi
@@ -1393,14 +1482,15 @@ board_stub_running() {
 # The stub carries the isolated XDG_RUNTIME_DIR, so stopping the isolated run
 # also reaches it.
 start_board_stub() {
-    local iso=$1 mode=$2 port=$3 delay=${4:-} dir=$1/board pid i url
+    local iso=$1 mode=$2 port=$3 delay=${4:-} dir=$1/board pid i url run
     local -a extra=()
     [ "$mode" != slow ] || extra=(--delay-ms "$delay")
     mkdir -p "$dir" && chmod 700 "$dir" || return 1
     : >"$dir/url"
+    run=$(iso_run_dir "$iso")
     (
         cd "$dir"
-        exec env "XDG_RUNTIME_DIR=$iso/run" perl -MPOSIX -e 'POSIX::setsid() == -1 and die qq(setsid: $!); exec @ARGV' \
+        exec env "XDG_RUNTIME_DIR=$run" perl -MPOSIX -e 'POSIX::setsid() == -1 and die qq(setsid: $!); exec @ARGV' \
             python3 -I "$root/scripts/board-stub" --token-file "$dir/token" --log "$dir/requests.log" \
             --port "$port" --mode "$mode" "${extra[@]}" >"$dir/url" 2>"$dir/stderr" </dev/null
     ) &
@@ -1590,7 +1680,7 @@ start() {
     # Fails before the build when the root cannot hold the run's sockets.
     if [ "$isolated" -eq 1 ]; then
         iso_root=$(resolve_iso_root) || exit 1
-        [ -n "$setup_state" ] || check_socket_paths "$iso_root"
+        [ -n "$setup_state" ] || check_socket_paths "$(default_iso_root)"
     fi
 
     mkdir -p "$state"
@@ -1671,6 +1761,8 @@ start() {
         mapfile -t envs < <(isolated_env "$iso")
         envs+=(SLINT_EMIT_DEBUG_INFO=1 "SLINT_MCP_PORT=$port" "PATH=$iso/bin:$PATH")
     fi
+    local run=""
+    [ -z "$iso" ] || run=$(iso_run_dir "$iso")
     case $setup_state in
         install | install-tampered)
             # No `pohunek` may be found: only the system directories.
@@ -1685,16 +1777,16 @@ start() {
                 [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ] || envs+=("DBUS_SESSION_BUS_ADDRESS=$DBUS_SESSION_BUS_ADDRESS")
                 [ -z "${HOME:-}" ] || envs+=("HOME=$HOME")
             else
-                envs+=("HOME=$iso/home" "XDG_RUNTIME_DIR=$iso/run" "XDG_DATA_HOME=$iso/data"
+                envs+=("HOME=$iso/home" "XDG_RUNTIME_DIR=$run" "XDG_DATA_HOME=$iso/data"
                     "XDG_CACHE_HOME=$iso/cache"
-                    "DBUS_SESSION_BUS_ADDRESS=unix:path=$iso/run/no-bus")
+                    "DBUS_SESSION_BUS_ADDRESS=unix:path=$run/no-bus")
             fi
             ;;
         '') ;;
         *)
             # An own HOME and a session bus address that leads nowhere keep every
             # `pohunek service` command away from the owner's service manager.
-            envs+=("HOME=$iso/home" "DBUS_SESSION_BUS_ADDRESS=unix:path=$iso/run/no-bus")
+            envs+=("HOME=$iso/home" "DBUS_SESSION_BUS_ADDRESS=unix:path=$run/no-bus")
             ;;
     esac
     if [ "$windowed" -eq 0 ]; then
