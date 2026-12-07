@@ -191,8 +191,9 @@ resolve_iso_root() {
 }
 
 # Fails unless the root $1 is private to its owner: owned by the current user
-# and not writable by group or others. A sticky root is shared on purpose (/tmp
-# is one), so the sticky bit passes the check. The default /tmp is not checked.
+# and not writable by group or others, the only shape the daemon accepts on the
+# way to its data directory (it refuses a group-writable ancestor even with the
+# sticky bit). The default /tmp is not checked.
 check_iso_root_private() {
     local root=$1 mode
     [ -O "$root" ] || die "UI_AGENT_TMPDIR must be owned by the current user: $root"
@@ -203,7 +204,7 @@ check_iso_root_private() {
     case $mode in
         '' | *[!0-7]*) die "cannot read the permissions of UI_AGENT_TMPDIR: $root" ;;
     esac
-    [ $(( 8#$mode & 01000 )) -ne 0 ] || [ $(( 8#$mode & 0022 )) -eq 0 ] ||
+    [ $(( 8#$mode & 0022 )) -eq 0 ] ||
         die "UI_AGENT_TMPDIR must not be writable by group or others: $root (mode $mode)"
 }
 
