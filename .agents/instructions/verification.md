@@ -351,7 +351,9 @@ checkout.
   dispatch, and on PRs that touch platform-sensitive paths (see the `changes`
   job filter). Add a path there when a new file holds platform-specific code.
 - Workflows install apt packages only through `scripts/apt-install`, which retries past a short archive or DNS outage; its tunables live in the workflow `env:` block.
-- A newer push cancels the previous run of the same PR.
+- A newer event on the same PR (push, label change, reopen) cancels its older run.
+  The cancelled run's `ci` ends `cancelled` (its job force-cancels its own run),
+  never `failure` or `success`; only the newest run's `ci` counts for the merge.
 - The aggregate `ci` check is the only required status check. It names each
   job that did not succeed. A job that GitHub abandoned (no hosted runner took
   it within GitHub's 15-minute acquire window, so it has no log; seen on
