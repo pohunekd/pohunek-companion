@@ -219,9 +219,7 @@ pub fn load_fragments(root: &Path, config: &Config) -> Result<Vec<Fragment>, Err
     for name in names {
         let outcome = fs::read(dir.join(&name))
             .map_err(|source| source.to_string())
-            .and_then(|bytes| {
-                parse_fragment(&name, &bytes, surfaces.as_deref(), &config.repository)
-            });
+            .and_then(|bytes| parse_fragment(&name, &bytes, surfaces.as_deref()));
         match outcome {
             Ok(fragment) => fragments.push(fragment),
             Err(reason) => problems.push(format!("{FRAGMENT_DIR}/{name}: {reason}")),
@@ -238,7 +236,6 @@ fn parse_fragment(
     file_name: &str,
     bytes: &[u8],
     surfaces: Option<&[String]>,
-    repository: &str,
 ) -> Result<Fragment, String> {
     let (number, slug) =
         parse_file_name(file_name).ok_or("bad file name: expected <N>-<slug>.md")?;
@@ -320,9 +317,6 @@ fn parse_fragment(
         .map(|line| line.trim())
         .collect::<Vec<_>>()
         .join(" ");
-    if let Some(reason) = issue_link_problem(&text, number, repository) {
-        return Err(reason);
-    }
 
     Ok(Fragment {
         file_name: file_name.to_owned(),
@@ -335,10 +329,22 @@ fn parse_fragment(
     })
 }
 
-/// A body must not carry the issue link that `fold` appends: a link to the
-/// fragment's own issue or pull request in `repository`, or any trailing
-/// `([#N](...))` suffix. Links to other repositories are fine.
+/// A body must not carry a link to the fragment's own issue or pull request in
+/// `repository`, nor any trailing `([#N](...))` suffix. `check` refuses both;
+/// links to other issues and repositories are fine.
 fn issue_link_problem(text: &str, number: u64, repository: &str) -> Option<String> {
+    if has_own_link(text, number, repository) || has_trailing_issue_suffix(text) {
+        return Some(
+            "body carries an issue link; fold appends ([#N](...)) from the file name, so remove it"
+                .to_owned(),
+        );
+    }
+    None
+}
+
+/// True when the text links to issue or pull request `number` of `repository`,
+/// wherever the link sits and in whatever Markdown form.
+fn has_own_link(text: &str, number: u64, repository: &str) -> bool {
     // Inline `](target)`, reference definitions `]: target` and autolinks `<target>`.
     let inline = text.match_indices("](").any(|(index, _)| {
         text[index + 2..]
@@ -351,14 +357,7 @@ fn issue_link_problem(text: &str, number: u64, repository: &str) -> Option<Strin
     let autolink = text
         .match_indices('<')
         .any(|(index, _)| is_own_target(&text[index..], number, repository));
-    let own_link = inline || reference || autolink;
-    if own_link || has_trailing_issue_suffix(text) {
-        return Some(
-            "body carries an issue link; fold appends ([#N](...)) from the file name, so remove it"
-                .to_owned(),
-        );
-    }
-    None
+    inline || reference || autolink
 }
 
 /// True when a Markdown link destination (with optional surrounding whitespace,
@@ -645,7 +644,25 @@ pub fn notes(
 
 /// Validates every fragment; returns how many there are.
 pub fn check(root: &Path, config: &Config) -> Result<usize, Error> {
-    load_fragments(root, config).map(|fragments| fragments.len())
+    let fragments = load_fragments(root, config)?;
+    let problems = fragment_link_problems(&fragments, &config.repository);
+    if problems.is_empty() {
+        Ok(fragments.len())
+    } else {
+        Err(Error::Fragments(problems))
+    }
+}
+
+/// One problem line per fragment whose body carries the issue link that `fold`
+/// would append, in the `changelog.d/<name>: <reason>` form.
+fn fragment_link_problems(fragments: &[Fragment], repository: &str) -> Vec<String> {
+    fragments
+        .iter()
+        .filter_map(|fragment| {
+            issue_link_problem(&fragment.text, fragment.number, repository)
+                .map(|reason| format!("{FRAGMENT_DIR}/{}: {reason}", fragment.file_name))
+        })
+        .collect()
 }
 
 fn render_section(fragments: &[&Fragment], repository: &str) -> String {
@@ -673,11 +690,16 @@ fn render_section(fragments: &[&Fragment], repository: &str) -> String {
                 } else {
                     ""
                 };
-                format!(
-                    "- {prefix}{} ([#{n}]({GITHUB_URL}/{repository}/issues/{n}))",
-                    fragment.text,
-                    n = fragment.number
-                )
+                // A body that already names its own issue keeps carrying it once.
+                if has_own_link(&fragment.text, fragment.number, repository) {
+                    format!("- {prefix}{}", fragment.text)
+                } else {
+                    format!(
+                        "- {prefix}{} ([#{n}]({GITHUB_URL}/{repository}/issues/{n}))",
+                        fragment.text,
+                        n = fragment.number
+                    )
+                }
             })
             .collect();
         parts.push(format!("### {}\n\n{}", kind.heading(), entries.join("\n")));
@@ -900,10 +922,33 @@ mod tests {
         assert!(check(other_pull, 123).is_none());
 
         let fragment = b"---\nkind: fixed\n---\nFix it ([#123](https://x.y/issues/123))\n";
-        let error = parse_fragment("123-fix.md", fragment, None, "o/r").unwrap_err();
-        assert!(error.contains("fold appends"));
+        let parsed = parse_fragment("123-fix.md", fragment, None).expect("parse");
+        let problems = fragment_link_problems(std::slice::from_ref(&parsed), "o/r");
+        assert_eq!(problems.len(), 1);
+        assert!(
+            problems[0].starts_with("changelog.d/123-fix.md: "),
+            "{problems:?}"
+        );
+        assert!(problems[0].contains("fold appends"));
         let upstream = format!("---\nkind: fixed\n---\n{other}\n");
-        assert!(parse_fragment("123-fix.md", upstream.as_bytes(), None, "o/r").is_ok());
+        let parsed = parse_fragment("123-fix.md", upstream.as_bytes(), None).expect("parse");
+        assert!(fragment_link_problems(std::slice::from_ref(&parsed), "o/r").is_empty());
+    }
+
+    #[test]
+    fn fold_keeps_a_mid_sentence_own_link_once() {
+        let parsed = parse_fragment(
+            "123-fix.md",
+            b"---\nkind: fixed\n---\nFix it, see [#123](https://github.com/o/r/issues/123) for details.\n",
+            None,
+        )
+        .expect("parse");
+        let section = render_section(&[&parsed], "o/r");
+        assert_eq!(section.matches("[#123]").count(), 1, "{section}");
+        let plain =
+            parse_fragment("7-fix.md", b"---\nkind: fixed\n---\nFix it.\n", None).expect("parse");
+        let section = render_section(&[&plain], "o/r");
+        assert!(section.ends_with("- Fix it. ([#7](https://github.com/o/r/issues/7))"));
     }
 
     #[test]
