@@ -7,12 +7,12 @@ on:
     branches: [main]
   workflow_dispatch:
 
-# A newer push to the same PR cancels its older run; main runs are never
-# cancelled so every merge commit gets a result. A label change re-runs the
-# same head and must not cancel the run that is still producing its results.
+# Any newer pull request event (push, label change, reopen) cancels the PR's
+# older run, whose `ci` then ends cancelled; main runs are never cancelled so
+# every merge commit gets a result.
 concurrency:
   group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.action != 'labeled' && github.event.action != 'unlabeled' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -25,6 +25,8 @@ env:
   APT_HTTP_TIMEOUT: "30"
   APT_ATTEMPTS: "3"
   APT_RETRY_DELAY: "20"
+  # Seconds the `ci` job of a cancelled run waits for its own force-cancel to stop it.
+  FORCE_CANCEL_WAIT_SECS: "120"
 
 jobs:
   changes:
@@ -140,7 +142,18 @@ jobs:
     needs: [changes, linux, changelog, macos]
     if: always()
     runs-on: ubuntu-24.04
+    # Only for the force-cancel call of a cancelled run; the job checks out no code.
+    permissions:
+      actions: write
     steps:
+      # A run with a `cancelled` job (a newer event on the same PR, a manual
+      # cancel, or a job timeout) must not publish `ci`: a failure shows a stale
+      # red check, and a success or a skip would pass the required check early.
+      # The job reads that from its needs, because `cancelled()` is not available
+      # outside `if:` and is false in a job that starts after the cancel, then
+      # force-cancels its own run, which ends it as cancelled despite
+      # `if: always()`; reaching the last line fails instead of passing.
+      # `abandoned` is a different result and keeps its own rule below.
       # `abandoned` means GitHub never gave the job a runner, or lost it: the
       # job has no log, and a macos-15 job then carries the annotation "not
       # acquired by Runner of type hosted" (macOS arm64 capacity, #307). On a
@@ -151,11 +164,21 @@ jobs:
         env:
           NEEDS: ${{ toJSON(needs) }}
           EVENT: ${{ github.event_name }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
         run: |
           set -euo pipefail
           results="$(jq -r 'to_entries[] | "\(.key) \(.value.result)"' <<<"$NEEDS")"
           echo "job results:"
           echo "$results"
+          if awk '$2 == "cancelled" {s = 1} END {exit !s}' <<<"$results"; then
+            echo "Run cancelled (superseded or cancelled by hand); ending ci as cancelled."
+            gh api --method POST "repos/$REPO/actions/runs/$RUN_ID/force-cancel" >/dev/null
+            sleep "$FORCE_CANCEL_WAIT_SECS"
+            echo "::error::force-cancel did not stop this job within ${FORCE_CANCEL_WAIT_SECS}s; ci fails instead of passing"
+            exit 1
+          fi
           failed=0
           while read -r job result; do
             case "$result" in
