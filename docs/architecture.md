@@ -892,8 +892,10 @@ companion is an owner-only tool and this is a deliberate omission. With
 thread.
 
 Linux release target: **25 MB**, measured 20.7 MB (20,669,344 B on `main`).
-macOS is not measured at these revisions. The size tracks the features, so the
-budget follows a per-tag measurement:
+The limit is `linux-binary-max-bytes` in `Cargo.toml`
+`[workspace.metadata.release]`, and the release workflow's Linux build fails
+above it. macOS is not measured at these revisions. The size tracks the
+features, so the budget follows a per-tag measurement:
 
 | Revision | Linux release binary |
 | --- | --- |

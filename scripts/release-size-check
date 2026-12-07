@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# Fails when a built release binary exceeds the size limit declared in the root
+# Cargo.toml.
+#
+# usage: scripts/release-size-check <binary>
+#
+# The limit lives in `[workspace.metadata.release] linux-binary-max-bytes` so the
+# number has one home; the release workflow's Linux build fails above it. See
+# "Renderer and release profile" in docs/architecture.md.
+set -euo pipefail
+
+fail() {
+  echo "release-size-check: $*" >&2
+  exit 2
+}
+
+[ "$#" -eq 1 ] || fail "usage: scripts/release-size-check <binary>"
+binary="$1"
+[ -f "$binary" ] || fail "no such file: $binary"
+command -v jq >/dev/null 2>&1 || fail "jq is required to read the limit from Cargo.toml"
+
+root="$(cd -- "$(dirname -- "$0")/.." && pwd)"
+limit="$(cargo metadata --manifest-path "$root/Cargo.toml" --no-deps --format-version 1 \
+  | jq -r '.metadata.release["linux-binary-max-bytes"] // empty')"
+case "$limit" in
+  '' | 0 | *[!0-9]*)
+    fail "Cargo.toml [workspace.metadata.release] linux-binary-max-bytes is missing or not a positive integer: '$limit'"
+    ;;
+esac
+
+size="$(stat -c %s "$binary")"
+echo "release binary: ${size} B, limit ${limit} B"
+if [ "$size" -gt "$limit" ]; then
+  echo "::error::release binary is ${size} B, over the ${limit} B limit in Cargo.toml [workspace.metadata.release]; see docs/architecture.md \"Renderer and release profile\""
+  exit 1
+fi

@@ -75,9 +75,14 @@ debug = "line-tables-only"
 [profile.dev.package."*"]
 debug = false
 
+# Linux release binary limit; the release workflow fails above it. See
+# "Renderer and release profile" in docs/architecture.md.
+[workspace.metadata.release]
+linux-binary-max-bytes = 25000000
+
 [profile.release]
 # Fat LTO and opt-level "s" keep the Linux release binary at 20.7 MB, inside the
-# 25 MB target; panic = "abort" drops unwinding tables.
+# limit; panic = "abort" drops unwinding tables.
 lto = "fat"
 opt-level = "s"
 panic = "abort"
