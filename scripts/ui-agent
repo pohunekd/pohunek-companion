@@ -94,6 +94,13 @@
 # Overrides: POHUNEK_CLI (the pohunek CLI, default `pohunek` on PATH) and
 # POHUNEKD (the daemon binary, default: next to the CLI, then
 # ~/.local/libexec/pohunek/<cli version>/pohunekd, then PATH).
+# UI_AGENT_TMPDIR names the root the isolated directory is created under instead
+# of /tmp: an absolute path, created when missing. `stop` reads the root recorded
+# next to the isolated directory, so it removes a run started with the variable
+# without it. Keep the root short: the daemon refuses a worker socket longer than
+# 107 bytes on Linux (103 on macOS), and the longest socket of a run is 87 bytes
+# below the root, so the root may be at most 20 characters on Linux (16 on
+# macOS).
 #
 # `start ... -- APP_ARGS` runs the app with those arguments (for example
 # `-- new-session --project ID`). `restart` stops and starts only the app with
@@ -142,6 +149,7 @@ bin=$state/cargo-target/debug/pohunek-companion
 pidfile=$state/pid
 endpoint_file=$state/endpoint
 iso_file=$state/isolated-dir
+iso_root_file=$state/isolated-root
 remote_dest_file=$state/remote-host
 remote_iso_file=$state/remote-isolated-dir
 remote_port_file=$state/remote-port
@@ -149,8 +157,6 @@ remote_route_file=$state/remote-route
 daemon_pidfile=$state/daemon-pid
 daemon_scopefile=$state/daemon-scope
 iso_prefix=ph-ui-agent
-# The daemon refuses a path through a symlink, and /tmp is one on macOS.
-tmp_root=$(cd /tmp && pwd -P)
 session_parallelism=${UI_AGENT_PARALLELISM:-8}
 cli=${POHUNEK_CLI:-pohunek}
 app_log=$state/stdout.log
@@ -162,6 +168,97 @@ launch_args_file=$state/launch-args
 die() {
     echo "ui-agent: $*" >&2
     exit 1
+}
+
+# The resolved /tmp, the default root of the isolated directory.
+default_iso_root() {
+    (cd /tmp && pwd -P)
+}
+
+# The root the isolated directory is created under: UI_AGENT_TMPDIR when set, an
+# absolute path created when missing, otherwise /tmp. The daemon refuses a path
+# through a symlink, and /tmp is one on macOS, so the root is resolved.
+resolve_iso_root() {
+    local iso_root=${UI_AGENT_TMPDIR:-/tmp}
+    case $iso_root in
+        /*) ;;
+        *) die "UI_AGENT_TMPDIR must be an absolute path: $iso_root" ;;
+    esac
+    mkdir -p "$iso_root" || die "cannot create UI_AGENT_TMPDIR: $iso_root"
+    iso_root=$(cd "$iso_root" && pwd -P) || die "cannot enter UI_AGENT_TMPDIR: $iso_root"
+    [ -z "${UI_AGENT_TMPDIR:-}" ] || check_iso_root_private "$iso_root"
+    printf '%s\n' "$iso_root"
+}
+
+# Fails unless the root $1 is private to its owner: owned by the current user
+# and not writable by group or others, the only shape the daemon accepts on the
+# way to its data directory (it refuses a group-writable ancestor even with the
+# sticky bit). The default /tmp is not checked.
+check_iso_root_private() {
+    local root=$1 mode
+    [ -O "$root" ] || die "UI_AGENT_TMPDIR must be owned by the current user: $root"
+    case $(uname -s) in
+        Darwin) mode=$(stat -f %Lp "$root" 2>/dev/null) || die "cannot read the permissions of UI_AGENT_TMPDIR: $root" ;;
+        *) mode=$(stat -c %a "$root" 2>/dev/null) || die "cannot read the permissions of UI_AGENT_TMPDIR: $root" ;;
+    esac
+    case $mode in
+        '' | *[!0-7]*) die "cannot read the permissions of UI_AGENT_TMPDIR: $root" ;;
+    esac
+    [ $(( 8#$mode & 0022 )) -eq 0 ] ||
+        die "UI_AGENT_TMPDIR must not be writable by group or others: $root (mode $mode)"
+}
+
+# The root `start` recorded next to the isolated directory, so `stop` without
+# UI_AGENT_TMPDIR cleans up a run started with it; the resolved /tmp when the run
+# predates the record.
+recorded_iso_root() {
+    local iso_root=""
+    [ ! -f "$iso_root_file" ] || iso_root=$(cat "$iso_root_file")
+    case $iso_root in
+        /*) printf '%s\n' "$iso_root" ;;
+        *) default_iso_root ;;
+    esac
+}
+
+# Fails unless $1 is an isolated directory this script created: a
+# `ph-ui-agent.<suffix>` directly below the recorded root, with the suffix
+# limited to [A-Za-z0-9], so nothing else is ever removed. A record that names
+# the default root also matches the literal `/tmp` spelling.
+iso_dir_is_ours() {
+    local iso=$1 root suffix default
+    local -a roots=("$(recorded_iso_root)")
+    default=$(default_iso_root)
+    case ${roots[0]} in
+        "$default" | /tmp) roots+=("$default" /tmp) ;;
+    esac
+    for root in "${roots[@]}"; do
+        case $iso in
+            "$root/$iso_prefix."*) suffix=${iso#"$root/$iso_prefix."} ;;
+            *) continue ;;
+        esac
+        case $suffix in
+            '' | *[!A-Za-z0-9]*) continue ;;
+        esac
+        return 0
+    done
+    return 1
+}
+
+# Fails unless every Unix socket of an isolated run below root $1 fits the
+# platform limit. The longest is a worker's staged control socket: the daemon
+# binds `<iso>/run/pohunek/workers/s-<26 characters>/.s<16 characters>` and
+# renames it to `control.sock`, so the staged path is the longest name the kernel
+# sees. `mktemp` gives the isolated directory a name 19 bytes below the root.
+check_socket_paths() {
+    local limit longest
+    local suffix="/run/pohunek/workers/s-01M97WJKHSX53VRAZVKK8BRJVJ/.s0123456789abcdef"
+    longest="$1/$iso_prefix.XXXXXX$suffix"
+    case $(uname -s) in
+        Darwin) limit=103 ;;
+        *) limit=107 ;;
+    esac
+    [ "${#longest}" -le "$limit" ] ||
+        die "the isolated directory below $1 leaves no room for the daemon's sockets: $longest is ${#longest} bytes, the limit is $limit; use a shorter UI_AGENT_TMPDIR"
 }
 
 case $session_parallelism in
@@ -616,8 +713,9 @@ isolated_env() {
 # `version-mismatch`.
 start_setup_dir() {
     local mode=$1 iso cli_path=""
-    iso=$(mktemp -d "$tmp_root/$iso_prefix.XXXXXX") || die "cannot create the isolated directory"
+    iso=$(mktemp -d "$iso_root/$iso_prefix.XXXXXX") || die "cannot create the isolated directory"
     echo "$iso" >"$iso_file"
+    echo "$iso_root" >"$iso_root_file"
     mkdir -p "$iso/run" "$iso/state" "$iso/config" "$iso/data" "$iso/cache" "$iso/bin" "$iso/home" "$iso/work" &&
         chmod 700 "$iso" "$iso/run" ||
         { stop >/dev/null 2>&1 || true; die "cannot prepare the isolated directory"; }
@@ -807,13 +905,14 @@ kill_contained() {
 # Removes the isolated directory, but only a directory this script created.
 remove_iso_dir() {
     local iso
-    [ -f "$iso_file" ] || return 0
+    [ -f "$iso_file" ] || { rm -f "$iso_root_file"; return 0; }
     iso=$(cat "$iso_file")
-    case $iso in
-        /tmp/"$iso_prefix".* | "$tmp_root"/"$iso_prefix".*) rm -rf "$iso" ;;
-        *) echo "ui-agent: refusing to remove unexpected directory: $iso" >&2 ;;
-    esac
-    rm -f "$iso_file"
+    if iso_dir_is_ours "$iso"; then
+        rm -rf "$iso"
+    else
+        echo "ui-agent: refusing to remove unexpected directory: $iso" >&2
+    fi
+    rm -f "$iso_file" "$iso_root_file"
 }
 
 # Creates one synthetic session from a `name|project|meta` line.
@@ -874,8 +973,9 @@ start_isolated_daemon() {
     local -a project_names=("${synthetic_projects[@]}")
     [ "$showcase" -eq 0 ] || project_names=("${showcase_projects[@]}")
     daemon_bin=$(find_daemon_bin) || exit 1
-    iso=$(mktemp -d "$tmp_root/$iso_prefix.XXXXXX") || die "cannot create the isolated directory"
+    iso=$(mktemp -d "$iso_root/$iso_prefix.XXXXXX") || die "cannot create the isolated directory"
     echo "$iso" >"$iso_file"
+    echo "$iso_root" >"$iso_root_file"
     mkdir -p "$iso/run" "$iso/state" "$iso/config" "$iso/data" "$iso/cache" "$iso/bin" "$iso/work" &&
         chmod 700 "$iso" "$iso/run" &&
         ln -s "$daemon_bin" "$iso/bin/pohunekd" ||
@@ -969,14 +1069,10 @@ stop_isolated_daemon() {
     [ -f "$iso_file" ] || return 0
     local iso i
     iso=$(cat "$iso_file")
-    case $iso in
-        */../* | */..) iso="" ;;
-        /tmp/"$iso_prefix".* | "$tmp_root"/"$iso_prefix".*) ;;
-        *) iso="" ;;
-    esac
+    iso_dir_is_ours "$iso" || iso=""
     if [ -z "$iso" ] || [ ! -d "$iso" ]; then
         echo "ui-agent: ignoring an invalid isolated directory record" >&2
-        rm -f "$iso_file" "$daemon_pidfile" "$daemon_scopefile"
+        rm -f "$iso_file" "$iso_root_file" "$daemon_pidfile" "$daemon_scopefile"
         return 0
     fi
     local -a envs
@@ -1343,11 +1439,7 @@ stop_board_stub() {
     [ -f "$iso_file" ] || return 0
     local iso dir pid i
     iso=$(cat "$iso_file")
-    case $iso in
-        */../* | */..) return 0 ;;
-        /tmp/"$iso_prefix".* | "$tmp_root"/"$iso_prefix".*) ;;
-        *) return 0 ;;
-    esac
+    iso_dir_is_ours "$iso" || return 0
     dir=$iso/board
     [ -d "$dir" ] || return 0
     if board_stub_running "$dir"; then
@@ -1414,7 +1506,7 @@ board_cli() {
 
 start() {
     local port="" windowed=0 isolated=1 sessions=0 remote_host="" remote_port="" showcase=0 setup_state="" sub=0 profile_opts=0
-    local board_mode=""
+    local board_mode="" iso_root=""
     local -a app_args=()
     while [ $# -gt 0 ]; do
         case $1 in
@@ -1495,6 +1587,11 @@ start() {
         die "already running at $(cat "$endpoint_file"); run scripts/ui-agent stop first"
     fi
     [ -n "$port" ] || port=$(free_port)
+    # Fails before the build when the root cannot hold the run's sockets.
+    if [ "$isolated" -eq 1 ]; then
+        iso_root=$(resolve_iso_root) || exit 1
+        [ -n "$setup_state" ] || check_socket_paths "$iso_root"
+    fi
 
     mkdir -p "$state"
     dialog_stop >/dev/null
