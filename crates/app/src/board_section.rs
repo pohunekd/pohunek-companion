@@ -12,6 +12,7 @@ use pohunek_companion_core::{
 use slint::{ComponentHandle, ModelRc, VecModel};
 use tracing::{error, info, warn};
 
+use crate::messages::{self, SharedStatusLines};
 use crate::tray::{self, SharedTrayInput};
 use crate::{AppWindow, BoardRowData, Tray, launch};
 
@@ -35,6 +36,7 @@ pub fn install(
     open: OpenConfig,
     tray: slint::Weak<Tray>,
     tray_input: SharedTrayInput,
+    status: SharedStatusLines,
 ) {
     let Some(board) = board else {
         window.set_board_enabled(false);
@@ -81,7 +83,7 @@ pub fn install(
     let weak = window.as_weak();
     let spawned = std::thread::Builder::new()
         .name("board-poll".to_owned())
-        .spawn(move || Poller::new(board).run(&weak, &state, &tray, &tray_input));
+        .spawn(move || Poller::new(board, status).run(&weak, &state, &tray, &tray_input));
     if let Err(err) = spawned {
         error!(error = %err, "start the board poller");
         window.set_board_status(format!("Board: cannot start the poller: {err}").into());
@@ -149,15 +151,18 @@ fn start_open(window: slint::Weak<AppWindow>, open: OpenConfig, target: String) 
 struct Poller {
     config: BoardConfig,
     client: Option<BoardClient>,
+    /// The board's status area, shared with the dismiss control.
+    status: SharedStatusLines,
     /// The last result shown, so an unchanged read leaves the window alone.
     shown: Option<Result<BoardSectionView, BoardProblem>>,
 }
 
 impl Poller {
-    fn new(config: BoardConfig) -> Self {
+    fn new(config: BoardConfig, status: SharedStatusLines) -> Self {
         Self {
             config,
             client: None,
+            status,
             shown: None,
         }
     }
@@ -294,13 +299,18 @@ impl Poller {
             }
         }
         let connected = result.is_ok();
+        let status_lines = self.status.clone();
         let applied = window.upgrade_in_event_loop(move |window| {
             if let Some((rows, more)) = rows {
                 window.set_board_rows(ModelRc::new(VecModel::from(rows)));
                 window.set_board_more(more);
             }
             window.set_board_connected(connected);
-            window.set_board_status(status.into());
+            let shown = status_lines
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .replace_single(messages::BOARD_KEY, (!status.is_empty()).then_some(status));
+            window.set_board_status(shown.unwrap_or_default().into());
         });
         if let Err(err) = applied {
             error!(error = %err, "deliver the board section to the UI");
