@@ -62,6 +62,15 @@ impl StatusLines {
         }
     }
 
+    /// Hides the current line `key` whatever its signature: for a single line
+    /// whose text the window may join with other text it read elsewhere.
+    pub fn dismiss_current(&mut self, key: &str) {
+        if let Some(line) = self.lines.iter().find(|line| line.key == key) {
+            self.dismissed
+                .insert(line.key.clone(), line.signature.clone());
+        }
+    }
+
     pub fn visible(&self) -> Vec<&StatusLine> {
         self.lines
             .iter()
@@ -238,6 +247,22 @@ mod tests {
             single.replace_single("board", Some("board is down".to_owned())),
             Some("board is down".to_owned()),
             "the same text is shown again after it went away"
+        );
+    }
+
+    #[test]
+    fn a_single_line_dismissed_currently_stays_hidden_whatever_its_signature() {
+        let mut single = StatusLines::default();
+        assert_eq!(
+            single.replace_single("layout", Some("a".to_owned())),
+            Some("a".to_owned())
+        );
+
+        single.dismiss_current("layout");
+        assert_eq!(
+            single.replace_single("layout", Some("a".to_owned())),
+            None,
+            "a dismissal of the current line does not need the line's signature"
         );
     }
 
