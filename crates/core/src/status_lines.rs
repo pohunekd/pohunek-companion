@@ -48,9 +48,15 @@ impl StatusLines {
         self.visible().first().map(|line| line.text.clone())
     }
 
-    /// Hides the current line `key` until its signature changes or it goes away.
-    pub fn dismiss(&mut self, key: &str) {
-        if let Some(line) = self.lines.iter().find(|line| line.key == key) {
+    /// Hides the current line `key` until its signature changes or it goes
+    /// away. A `signature` that is not the current line's own leaves it
+    /// visible, so a stale row cannot hide a failure the owner never saw.
+    pub fn dismiss(&mut self, key: &str, signature: &str) {
+        if let Some(line) = self
+            .lines
+            .iter()
+            .find(|line| line.key == key && line.signature == signature)
+        {
             self.dismissed
                 .insert(line.key.clone(), line.signature.clone());
         }
@@ -131,7 +137,7 @@ mod tests {
             host_status_line(&beta, &reconnecting(1, "daemon request failed"))
                 .expect("a reconnecting host is down"),
         ]);
-        lines.dismiss("host:alpha");
+        lines.dismiss("host:alpha", "reconnecting:daemon request failed");
 
         lines.replace(vec![
             host_status_line(&alpha, &reconnecting(2, "daemon request failed"))
@@ -174,7 +180,7 @@ mod tests {
         let line = host_status_line(&alpha, &reconnecting(1, "daemon request failed"))
             .expect("a reconnecting host is down");
         lines.replace(vec![line]);
-        lines.dismiss("host:alpha");
+        lines.dismiss("host:alpha", "reconnecting:daemon request failed");
         assert!(lines.visible().is_empty());
 
         let line = host_status_line(&alpha, &reconnecting(2, "another reason"))
@@ -186,7 +192,7 @@ mod tests {
             "a different reason is a new failure"
         );
 
-        lines.dismiss("host:alpha");
+        lines.dismiss("host:alpha", "reconnecting:another reason");
         let line = host_status_line(
             &alpha,
             &LiveUpdate::Reconnecting {
@@ -208,7 +214,7 @@ mod tests {
         let line = host_status_line(&alpha, &reconnecting(1, "daemon request failed"))
             .expect("a reconnecting host is down");
         lines.replace(vec![line]);
-        lines.dismiss("host:alpha");
+        lines.dismiss("host:alpha", "reconnecting:daemon request failed");
         assert!(lines.visible().is_empty());
 
         lines.replace(vec![]);
@@ -222,7 +228,7 @@ mod tests {
             single.replace_single("board", Some("board is down".to_owned())),
             Some("board is down".to_owned())
         );
-        single.dismiss("board");
+        single.dismiss("board", "board is down");
         assert_eq!(
             single.replace_single("board", Some("board is down".to_owned())),
             None
@@ -233,5 +239,24 @@ mod tests {
             Some("board is down".to_owned()),
             "the same text is shown again after it went away"
         );
+    }
+
+    #[test]
+    fn a_dismiss_with_a_stale_signature_hides_nothing() {
+        let alpha = host("alpha", "alpha");
+        let mut lines = StatusLines::default();
+
+        let line = host_status_line(&alpha, &reconnecting(1, "daemon request failed"))
+            .expect("a reconnecting host is down");
+        lines.replace(vec![line]);
+        lines.dismiss("host:alpha", "reconnecting:another reason");
+        assert_eq!(
+            lines.visible().len(),
+            1,
+            "a signature that is not the current line's hides nothing"
+        );
+
+        lines.dismiss("host:alpha", "reconnecting:daemon request failed");
+        assert!(lines.visible().is_empty());
     }
 }
