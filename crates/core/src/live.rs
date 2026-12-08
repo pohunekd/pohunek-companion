@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use pohunek_client::Subscription;
-use pohunek_client::protocol::Event;
+use pohunek_client::protocol::{Event, SubscriptionChannel, event};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tokio::time::timeout_at;
@@ -228,9 +228,8 @@ async fn cycle_inner(
     );
     check_seed_isolation(&host.target, &seed.sessions, isolation);
     store.apply_seed(seed.sessions, seed.notifications);
-    while let Ok(message) = events.try_recv() {
-        store.apply_event(&message?);
-    }
+    // A notice buffered behind the seed makes the loop re-seed at once.
+    let mut pending = drain(&host.target, store, &mut events)?;
     *established_at = Some(Instant::now());
     info!(host = %host.target, "daemon connection established");
     let mut shown = rows(host, store, idle_threshold, group_name_max_bytes, isolation);
@@ -239,7 +238,7 @@ async fn cycle_inner(
     publish(LiveUpdate::Sessions(shown.clone()));
 
     let interval = config.reseed_interval();
-    let mut next_reseed = tokio::time::Instant::now() + interval;
+    let mut next_reseed = reseed_deadline(pending, interval);
     loop {
         // The idle timer exists only while some session waits on the idle
         // threshold; otherwise the loop wakes for the next event or re-seed.
@@ -248,15 +247,31 @@ async fn cycle_inner(
             received = timeout_at(next_reseed, events.recv()) => match received {
                 Ok(message) => {
                     let event = message.ok_or(CoreError::StreamClosed)??;
-                    store.apply_event(&event) == Applied::Applied
+                    match lag_notice(&event) {
+                        // A notice stands for the events it replaces, so it is
+                        // never applied to the store itself.
+                        Some(trigger) => {
+                            log_lag_notice(&host.target, trigger);
+                            let reseeded =
+                                reseed(host, config, &socket, store, &mut events, isolation, trigger)
+                                    .await?;
+                            pending = reseeded.again;
+                            next_reseed = reseed_deadline(pending, interval);
+                            reseeded.changed
+                        }
+                        None => store.apply_event(&event) == Applied::Applied,
+                    }
                 }
                 Err(_elapsed) => {
                     // Events arriving during the fetch wait in the channel and
                     // are applied after the seed, as on connect.
+                    let trigger = pending.take().unwrap_or(ReseedTrigger::Periodic);
                     let reseeded =
-                        reseed(host, config, &socket, store, &mut events, isolation).await?;
-                    next_reseed = tokio::time::Instant::now() + interval;
-                    reseeded
+                        reseed(host, config, &socket, store, &mut events, isolation, trigger)
+                            .await?;
+                    pending = reseeded.again;
+                    next_reseed = reseed_deadline(pending, interval);
+                    reseeded.changed
                 }
             },
             () = idle_deadline_reached(idle_deadline) => true,
@@ -272,10 +287,97 @@ async fn cycle_inner(
     }
 }
 
+/// Why the loop re-seeds; a lag notice carries the daemon's payload when it
+/// decodes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReseedTrigger {
+    /// The `daemon.reseed_interval_secs` fallback.
+    Periodic,
+    /// The daemon dropped events for this subscriber. A `None` field means the
+    /// payload did not decode; the re-seed runs anyway.
+    Lagged {
+        channel: Option<SubscriptionChannel>,
+        skipped: Option<u64>,
+    },
+}
+
+impl ReseedTrigger {
+    /// The trigger's log fields: its kind, and the lag payload's channel and
+    /// skipped count when it carries a decoded one.
+    fn fields(self) -> (&'static str, Option<SubscriptionChannel>, Option<u64>) {
+        match self {
+            Self::Periodic => ("periodic", None, None),
+            Self::Lagged { channel, skipped } => ("lagged", channel, skipped),
+        }
+    }
+}
+
+/// The lag notice in `event`, if it is one; the fields are `None` when the
+/// payload does not decode, and the caller still re-seeds.
+fn lag_notice(event: &Event) -> Option<ReseedTrigger> {
+    if event.event() != event::SUBSCRIPTION_LAGGED {
+        return None;
+    }
+    Some(match event.subscription_lagged() {
+        Some(lagged) => ReseedTrigger::Lagged {
+            channel: Some(lagged.channel),
+            skipped: Some(lagged.skipped),
+        },
+        None => ReseedTrigger::Lagged {
+            channel: None,
+            skipped: None,
+        },
+    })
+}
+
+/// Logs the daemon's lag notice with the payload it carried; the caller
+/// re-seeds. No session id or other payload value is logged.
+fn log_lag_notice(host: &str, trigger: ReseedTrigger) {
+    let (_, channel, skipped) = trigger.fields();
+    warn!(host, channel = ?channel, skipped = ?skipped, "event subscription lagged");
+}
+
+/// The next re-seed runs at once after a notice buffered during a fetch,
+/// otherwise one interval from now.
+fn reseed_deadline(pending: Option<ReseedTrigger>, interval: Duration) -> tokio::time::Instant {
+    let now = tokio::time::Instant::now();
+    match pending {
+        Some(_) => now,
+        None => now + interval,
+    }
+}
+
+/// Applies the buffered events until the channel is empty, stopping at a lag
+/// notice, which it logs and returns; the events behind it stay buffered for
+/// the re-seed the notice calls for.
+fn drain(
+    host: &str,
+    store: &mut SessionStore,
+    events: &mut mpsc::UnboundedReceiver<EventMessage>,
+) -> Result<Option<ReseedTrigger>, CoreError> {
+    while let Ok(message) = events.try_recv() {
+        let event = message?;
+        if let Some(trigger) = lag_notice(&event) {
+            log_lag_notice(host, trigger);
+            return Ok(Some(trigger));
+        }
+        store.apply_event(&event);
+    }
+    Ok(None)
+}
+
+/// What a re-seed did.
+struct Reseeded {
+    /// The store may have changed, so the rows need recomputing.
+    changed: bool,
+    /// A notice that arrived during the fetch: the seed just applied may
+    /// predate the gap it reports, so the loop re-seeds once more.
+    again: Option<ReseedTrigger>,
+}
+
 /// Re-reads the seed and reconciles the store with it, then applies the events
 /// buffered meanwhile. A failed fetch is logged and leaves the store and the
-/// subscription untouched. Returns whether the store may have changed; an
-/// error means the event stream failed.
+/// subscription untouched. An error means the event stream failed.
 async fn reseed(
     host: &LiveHost,
     config: &DaemonConfig,
@@ -283,33 +385,54 @@ async fn reseed(
     store: &mut SessionStore,
     events: &mut mpsc::UnboundedReceiver<EventMessage>,
     isolation: IsolationSupport,
-) -> Result<bool, CoreError> {
+    trigger: ReseedTrigger,
+) -> Result<Reseeded, CoreError> {
+    let (kind, channel, skipped) = trigger.fields();
     let seed = match fetch_seed(&host.target, socket, config).await {
         Ok(seed) => seed,
         Err(err) => {
-            warn!(error = %err, "periodic re-seed failed, retrying at the next interval");
-            return Ok(false);
+            warn!(
+                trigger = kind,
+                channel = ?channel,
+                skipped = ?skipped,
+                error = %err,
+                "re-seed failed, retrying at the next interval"
+            );
+            return Ok(Reseeded {
+                changed: false,
+                again: None,
+            });
         }
     };
     let sessions = seed.sessions.len();
     check_seed_isolation(&host.target, &seed.sessions, isolation);
     let change = store.apply_seed(seed.sessions, seed.notifications);
-    while let Ok(message) = events.try_recv() {
-        store.apply_event(&message?);
-    }
+    let again = drain(&host.target, store, events)?;
     if change.is_empty() {
-        info!(sessions, "periodic re-seed found no difference");
+        info!(
+            trigger = kind,
+            channel = ?channel,
+            skipped = ?skipped,
+            sessions,
+            "re-seed found no difference"
+        );
     } else {
         warn!(
+            trigger = kind,
+            channel = ?channel,
+            skipped = ?skipped,
             sessions,
             added = change.added,
             removed = change.removed,
             changed = change.changed,
             attention = change.attention,
-            "periodic re-seed corrected the session list"
+            "re-seed corrected the session list"
         );
     }
-    Ok(true)
+    Ok(Reseeded {
+        changed: true,
+        again,
+    })
 }
 
 /// Compares the daemon's `attention_isolated_by` on a seeded list with the
@@ -427,4 +550,101 @@ fn rows(
     rows.sort_by(|a, b| a.key.session_id.cmp(&b.key.session_id));
     apply_isolation(&mut rows, isolation);
     rows
+}
+
+#[cfg(test)]
+mod tests {
+    use pohunek_client::protocol::{ProtocolVersion, SessionId};
+    use serde_json::{Value, json};
+
+    use super::*;
+
+    fn event(name: &str, payload: Value) -> Event {
+        Event::new(ProtocolVersion::new(4).expect("version"), name, payload).expect("event fixture")
+    }
+
+    fn lag(channel: &str, skipped: u64) -> Event {
+        event(
+            event::SUBSCRIPTION_LAGGED,
+            json!({"channel": channel, "skipped": skipped}),
+        )
+    }
+
+    fn session_created(id: &str) -> Event {
+        event(
+            event::SESSION_CREATED,
+            json!({
+                "session": {
+                    "id": id,
+                    "capabilities": {"resume": false, "fork": false},
+                    "agent": "claude",
+                    "agent_base": "claude",
+                    "cwd": "/tmp",
+                    "pid": 1,
+                    "runtime": {
+                        "state": "live",
+                        "runtime_generation": "1",
+                        "worker_instance_id": "w-1",
+                    },
+                    "cols": 80,
+                    "rows": 24,
+                    "state": "running",
+                    "state_source": "screen",
+                    "created_at": "2026-01-01T00:00:00Z",
+                    "updated_at": "2026-01-01T00:00:00Z",
+                }
+            }),
+        )
+    }
+
+    #[test]
+    fn lag_notice_carries_the_payload_and_survives_an_undecodable_one() {
+        assert_eq!(
+            lag_notice(&lag("session", 5)),
+            Some(ReseedTrigger::Lagged {
+                channel: Some(SubscriptionChannel::Session),
+                skipped: Some(5),
+            })
+        );
+        assert_eq!(
+            lag_notice(&lag("bogus", 2)),
+            Some(ReseedTrigger::Lagged {
+                channel: Some(SubscriptionChannel::Unknown),
+                skipped: Some(2),
+            })
+        );
+        assert_eq!(
+            lag_notice(&event(event::SUBSCRIPTION_LAGGED, json!({}))),
+            Some(ReseedTrigger::Lagged {
+                channel: None,
+                skipped: None,
+            })
+        );
+        assert_eq!(lag_notice(&session_created("s-1")), None);
+    }
+
+    #[test]
+    fn drain_stops_at_a_lag_notice_and_keeps_the_events_behind_it() {
+        let mut store = SessionStore::default();
+        let (sender, mut events) = mpsc::unbounded_channel();
+        sender.send(Ok(session_created("s-1"))).expect("send");
+        sender.send(Ok(lag("notification", 3))).expect("send");
+        sender.send(Ok(session_created("s-2"))).expect("send");
+
+        assert_eq!(
+            drain("local", &mut store, &mut events).expect("drain"),
+            Some(ReseedTrigger::Lagged {
+                channel: Some(SubscriptionChannel::Notification),
+                skipped: Some(3),
+            })
+        );
+        assert!(store.session(&SessionId("s-1".to_owned())).is_some());
+        assert!(store.session(&SessionId("s-2".to_owned())).is_none());
+
+        assert_eq!(
+            drain("local", &mut store, &mut events).expect("drain"),
+            None
+        );
+        assert!(store.session(&SessionId("s-2".to_owned())).is_some());
+    }
 }
