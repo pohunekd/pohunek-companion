@@ -106,6 +106,9 @@ export struct BoardRowData {
 
 export struct StatusLineData {
     key: string,
+    // What makes the line's failure distinct; a dismissal names the signature
+    // it hides, so a stale row cannot hide a newer failure.
+    signature: string,
     text: string,
 }
 
@@ -266,7 +269,9 @@ component MessageLine inherits Rectangle {
     in property <color> text-color: Theme.error;
     // Accessible name of the dismiss control.
     in property <string> dismiss-label;
-    callback dismissed();
+    // True while the dismiss control itself holds the keyboard focus. The
+    // dismissal destroys the control, so the host decides where focus lands.
+    callback dismissed(bool);
 
     height: max(line-text.preferred-height, Theme.message-dismiss-size);
 
@@ -286,10 +291,10 @@ component MessageLine inherits Rectangle {
         height: Theme.message-dismiss-size;
         accessible-role: button;
         accessible-label: root.dismiss-label;
-        accessible-action-default => { root.dismissed(); }
+        accessible-action-default => { root.dismissed(dismiss-scope.has-focus); }
         key-pressed(event) => {
             if event.text == Key.Return || event.text == " " {
-                root.dismissed();
+                root.dismissed(dismiss-scope.has-focus);
                 return accept;
             }
             reject
@@ -301,7 +306,7 @@ component MessageLine inherits Rectangle {
         }
         dismiss-touch := TouchArea {
             mouse-cursor: pointer;
-            clicked => { root.dismissed(); }
+            clicked => { root.dismissed(dismiss-scope.has-focus); }
         }
         Text {
             text: "×";
@@ -1729,12 +1734,16 @@ export component AppWindow inherits Window {
     // One line per host, incompatible peer or unknown isolation; empty while all is well.
     in property <[StatusLineData]> status-lines;
     // The owner dismissed the message line with this id; a status line is "status:" and its key.
-    callback dismiss-message(string);
-    // Sends a dismissal and keeps the window's keyboard focus, since the
-    // dismissal destroys the control that had it.
-    function dismiss(id: string) {
-        root.dismiss-message(id);
-        window-keys.focus();
+    // The signature is the failure the row showed, empty for the lines a host keeps itself.
+    callback dismiss-message(string, string, bool);
+    // Sends a dismissal and keeps the window's keyboard focus only when the
+    // dismissed control itself had it: a pointer dismiss of a line must not
+    // steal focus from an open text field.
+    function dismiss(id: string, signature: string, had-focus: bool) {
+        root.dismiss-message(id, signature, had-focus);
+        if had-focus {
+            window-keys.focus();
+        }
     }
     // The manager board's section; false without a `[board]` section, which
     // hides the section and its status line.
@@ -2032,45 +2041,45 @@ export component AppWindow inherits Window {
         if root.error != "": error-line := MessageLine {
             text: root.error;
             dismiss-label: "Dismiss error";
-            dismissed => { root.dismiss("error"); }
+            dismissed(focused) => { root.dismiss("error", "", focused); }
         }
         for line in root.status-lines: status-line := MessageLine {
             text: line.text;
             text-color: Theme.detail;
             dismiss-label: "Dismiss: " + line.text;
-            dismissed => { root.dismiss("status:" + line.key); }
+            dismissed(focused) => { root.dismiss("status:" + line.key, line.signature, focused); }
         }
         if root.board-enabled && root.board-status != "": board-status-line := MessageLine {
             text: root.board-status;
             text-color: Theme.detail;
             dismiss-label: "Dismiss board status";
-            dismissed => { root.dismiss("board-status"); }
+            dismissed(focused) => { root.dismiss("board-status", root.board-status, focused); }
         }
         if root.layout-error != "": layout-error-line := MessageLine {
             text: root.layout-error;
             dismiss-label: "Dismiss layout error";
-            dismissed => { root.dismiss("layout-error"); }
+            dismissed(focused) => { root.dismiss("layout-error", root.layout-error, focused); }
         }
         if root.log-error != "": log-error-line := MessageLine {
             text: root.log-error;
             dismiss-label: "Dismiss logging error";
-            dismissed => { root.dismiss("log-error"); }
+            dismissed(focused) => { root.dismiss("log-error", "", focused); }
         }
         if root.attach-error != "": attach-error-line := MessageLine {
             text: root.attach-error;
             dismiss-label: "Dismiss attach error";
-            dismissed => { root.dismiss("attach-error"); }
+            dismissed(focused) => { root.dismiss("attach-error", "", focused); }
         }
         if root.attach-note != "": attach-note-line := MessageLine {
             text: root.attach-note;
             text-color: Theme.detail;
             dismiss-label: "Dismiss attach note";
-            dismissed => { root.dismiss("attach-note"); }
+            dismissed(focused) => { root.dismiss("attach-note", "", focused); }
         }
         if root.launch-error != "": launch-error-line := MessageLine {
             text: root.launch-error;
             dismiss-label: "Dismiss launch error";
-            dismissed => { root.dismiss("launch-error"); }
+            dismissed(focused) => { root.dismiss("launch-error", "", focused); }
         }
         HorizontalLayout {
             height: Theme.new-group-height;
@@ -2107,7 +2116,7 @@ export component AppWindow inherits Window {
         if root.group-error != "": group-error-line := MessageLine {
             text: root.group-error;
             dismiss-label: "Dismiss group error";
-            dismissed => { root.dismiss("group-error"); }
+            dismissed(focused) => { root.dismiss("group-error", "", focused); }
         }
         if root.editable && !root.creating-group: new-group-touch := TouchArea {
             height: Theme.new-group-height;
@@ -2153,12 +2162,12 @@ export component AppWindow inherits Window {
         if root.open-error != "": open-error-line := MessageLine {
             text: root.open-error;
             dismiss-label: "Dismiss open error";
-            dismissed => { root.dismiss("open-error"); }
+            dismissed(focused) => { root.dismiss("open-error", "", focused); }
         }
         if root.rename-error != "": rename-error-line := MessageLine {
             text: root.rename-error;
             dismiss-label: "Dismiss rename error";
-            dismissed => { root.dismiss("rename-error"); }
+            dismissed(focused) => { root.dismiss("rename-error", "", focused); }
         }
         if root.renaming-id != "": rename-scope := FocusScope {
             height: Theme.field-height;

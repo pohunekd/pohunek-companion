@@ -31,6 +31,7 @@ pub fn show_status(window: &AppWindow, status: &SharedStatusLines) {
         .into_iter()
         .map(|line| StatusLineData {
             key: line.key.as_str().into(),
+            signature: line.signature.as_str().into(),
             text: line.text.as_str().into(),
         })
         .collect();
@@ -39,7 +40,10 @@ pub fn show_status(window: &AppWindow, status: &SharedStatusLines) {
         Some(rows) if rows.row_count() == lines.len() => {
             for (index, line) in lines.into_iter().enumerate() {
                 match rows.row_data(index) {
-                    Some(row) if row.key == line.key && row.text == line.text => {}
+                    Some(row)
+                        if row.key == line.key
+                            && row.signature == line.signature
+                            && row.text == line.text => {}
                     _ => rows.set_row_data(index, line),
                 }
             }
@@ -58,11 +62,12 @@ pub fn install(
     layout: SharedLayout,
 ) {
     let weak = window.as_weak();
-    window.on_dismiss_message(move |id| {
+    window.on_dismiss_message(move |id, signature, _had_focus| {
         let Some(window) = weak.upgrade() else {
             return;
         };
         let id = id.to_string();
+        let signature = signature.to_string();
         info!(line = %id, "message line dismissed");
         match id.as_str() {
             "error" => window.set_error("".into()),
@@ -74,16 +79,16 @@ pub fn install(
             "open-error" => window.set_open_error("".into()),
             "rename-error" => window.set_rename_error("".into()),
             "board-status" => {
-                lock_lines(&board).dismiss(BOARD_KEY);
+                lock_lines(&board).dismiss(BOARD_KEY, &signature);
                 window.set_board_status("".into());
             }
             "layout-error" => {
-                lock(&layout).layout_line.dismiss(LAYOUT_KEY);
+                lock(&layout).layout_line.dismiss(LAYOUT_KEY, &signature);
                 window.set_layout_error("".into());
             }
             other => match other.strip_prefix("status:") {
                 Some(key) => {
-                    lock_lines(&hosts).dismiss(key);
+                    lock_lines(&hosts).dismiss(key, &signature);
                     show_status(&window, &hosts);
                 }
                 None => warn!(line = %id, "unknown message line dismissed"),
