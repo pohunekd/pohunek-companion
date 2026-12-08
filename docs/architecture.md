@@ -470,6 +470,23 @@ selection is part of the per-view filter stored in `layout.toml` (`host`, the
 host's target), like the project and states. The button is absent while only the
 local host is followed and no host is selected.
 
+The project filter is one button under the view chips, so its height does not
+depend on the number of projects. It names the selected project ("All
+projects" while none is selected; drawn like a selected chip otherwise) and
+opens a list over the sidebar: a search field in the button's place and the
+entries under it. "All projects" and "No project" lead the list and stay
+listed whatever is typed; the projects of the selected host follow by label,
+each with the number of its sessions in the shown states. Typing narrows the
+projects with the dialogs' fuzzy match, Up and Down move the highlight, Enter
+picks, and Escape, Tab or a click outside closes the list without a change.
+Ctrl+P (Cmd+P on macOS) opens it from anywhere in the window, as do Enter,
+Space and Down on the focused button; focus returns to the button when the
+list closes. Picking the selected entry again keeps it selected. The list
+shows at most `Theme.project-list-max-rows` rows, never reaches below the
+window, and scrolls; a name its row elides is shown in full under the list
+while that row is highlighted or hovered. The selection is stored per view
+(`project_label`, `no_project`).
+
 ## Creating a session
 
 Creating, renaming, stopping and removing a session are the companion's only
