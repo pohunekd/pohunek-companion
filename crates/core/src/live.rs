@@ -392,6 +392,7 @@ async fn reseed(
         Ok(seed) => seed,
         Err(err) => {
             warn!(
+                host = %host.target,
                 trigger = kind,
                 channel = ?channel,
                 skipped = ?skipped,
@@ -410,6 +411,7 @@ async fn reseed(
     let again = drain(&host.target, store, events)?;
     if change.is_empty() {
         info!(
+            host = %host.target,
             trigger = kind,
             channel = ?channel,
             skipped = ?skipped,
@@ -418,6 +420,7 @@ async fn reseed(
         );
     } else {
         warn!(
+            host = %host.target,
             trigger = kind,
             channel = ?channel,
             skipped = ?skipped,
