@@ -63,11 +63,17 @@ All facts come from the public protocol (Pohunek `docs/public-api.md`):
 - Seed with `session.list` and `notification.list`; keep current with one
   `subscribe` connection. On connect, reconnect, or a lagging stream, re-seed
   and reconcile, as the protocol requires.
-- Until the daemon signals a lagging subscriber (Pohunek #1314), the companion
-  re-seeds every `daemon.reseed_interval_secs` while connected, buffering
-  events during the fetch and applying them after the seed, as on reconnect. A
-  re-seed that corrects anything is logged at `warn`. The lag signal (#19)
-  replaces or complements this fallback once it ships.
+- A `subscription_lagged` notice re-seeds at once: any channel, and a payload
+  that does not decode included, because the notice stands for events the
+  subscriber never saw. The notice is logged with `channel` and `skipped`; the
+  re-seed line that follows carries the same fields and the outcome. The notice
+  is never applied as a model event. A notice buffered behind a seed or a fetch
+  makes the loop re-seed again, since that seed may predate the gap.
+- The periodic re-seed is the fallback for daemons that do not send the
+  notice: every `daemon.reseed_interval_secs` while connected, buffering events
+  during the fetch and applying them after the seed, as on reconnect. It also
+  covers a stream that stalls without a notice. A re-seed that corrects
+  anything is logged at `warn`.
 - A session's `agent_options` (option id to choice id, defaults included;
   events carry it) is shown as chips on the row's detail line: the choice ids
   only, sanitized and clipped, in option-id order, none for an empty map. The
