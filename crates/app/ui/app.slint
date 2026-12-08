@@ -1734,7 +1734,8 @@ export component AppWindow inherits Window {
     // One line per host, incompatible peer or unknown isolation; empty while all is well.
     in property <[StatusLineData]> status-lines;
     // The owner dismissed the message line with this id; a status line is "status:" and its key.
-    // The signature is the failure the row showed, empty for the lines a host keeps itself.
+    // The signature is the failure the row showed; only a status line of the
+    // `status-lines` model carries one, every other line sends an empty string.
     callback dismiss-message(string, string, bool);
     // Sends a dismissal and keeps the window's keyboard focus only when the
     // dismissed control itself had it: a pointer dismiss of a line must not
@@ -2053,12 +2054,12 @@ export component AppWindow inherits Window {
             text: root.board-status;
             text-color: Theme.detail;
             dismiss-label: "Dismiss board status";
-            dismissed(focused) => { root.dismiss("board-status", root.board-status, focused); }
+            dismissed(focused) => { root.dismiss("board-status", "", focused); }
         }
         if root.layout-error != "": layout-error-line := MessageLine {
             text: root.layout-error;
             dismiss-label: "Dismiss layout error";
-            dismissed(focused) => { root.dismiss("layout-error", root.layout-error, focused); }
+            dismissed(focused) => { root.dismiss("layout-error", "", focused); }
         }
         if root.log-error != "": log-error-line := MessageLine {
             text: root.log-error;

@@ -79,11 +79,11 @@ pub fn install(
             "open-error" => window.set_open_error("".into()),
             "rename-error" => window.set_rename_error("".into()),
             "board-status" => {
-                lock_lines(&board).dismiss(BOARD_KEY, &signature);
+                lock_lines(&board).dismiss_current(BOARD_KEY);
                 window.set_board_status("".into());
             }
             "layout-error" => {
-                lock(&layout).layout_line.dismiss(LAYOUT_KEY, &signature);
+                lock(&layout).layout_line.dismiss_current(LAYOUT_KEY);
                 window.set_layout_error("".into());
             }
             other => match other.strip_prefix("status:") {
