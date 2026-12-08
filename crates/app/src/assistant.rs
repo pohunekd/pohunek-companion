@@ -11,10 +11,10 @@ use pohunek_companion_core::{
     Activity, AssistantForm, AssistantFormError, Choices, Config, CreateError, DaemonConfig,
     DialogHost, DiscoveryPlan, Generation, HostConfig, INTENTS, Intent, LOCAL_HOST,
     NewSessionConfig, ProjectChoice, assistant_blocker, dialog_hosts, discover_dialog_hosts,
-    fuzzy_matches, held_back_agents, is_remote_host, launch_assistant, listed_agents,
-    load_choices_staged, register_dialog_routes,
+    held_back_agents, is_remote_host, launch_assistant, listed_agents, load_choices_staged,
+    register_dialog_routes,
 };
-use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
+use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use tracing::{error, info, warn};
 
 use crate::new_session::{
@@ -474,14 +474,7 @@ pub fn run(args: Args) -> Result<(), slint::PlatformError> {
     let started = Instant::now();
     info!("assistant dialog started");
     let window = AssistantWindow::new()?;
-    window.global::<Fuzzy>().on_matches(|query, items| {
-        let items: Vec<SharedString> = items.iter().collect();
-        let matched: Vec<i32> = fuzzy_matches(query.as_str(), &items)
-            .into_iter()
-            .filter_map(|index| i32::try_from(index).ok())
-            .collect();
-        ModelRc::new(VecModel::from(matched))
-    });
+    window.global::<Fuzzy>().on_matches(crate::fuzzy_handler());
     slint::set_xdg_app_id(APP_ID)?;
 
     window.set_intent_names(ModelRc::new(VecModel::from(

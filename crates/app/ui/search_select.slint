@@ -1,0 +1,288 @@
+// Fuzzy matching lives in Rust (`pohunek_companion_core::fuzzy_matches`): the
+// indices of `items` that match `query`, in their order. The first `pinned`
+// items match every query.
+export global Fuzzy {
+    pure callback matches(string, [string], int) -> [int];
+}
+
+// A searchable select: a text field showing the current choice and a list
+// drawn under it. Typing narrows the list, Up and Down move the highlight,
+// Enter picks, Escape closes the list. The list opens when the field gains
+// focus, so typing starts a search at once. Colours and sizes come from the
+// caller so the component does not depend on a window's theme.
+export component SearchSelectBase inherits Rectangle {
+    in property <[string]> model;
+    // Unlaunchable entries are listed but cannot be picked.
+    in property <[bool]> disabled;
+    // Secondary text of an entry, drawn at the right end of its row; missing
+    // entries show none.
+    in property <[string]> details;
+    // Leading entries that stay listed whatever the query.
+    in property <int> pinned;
+    in property <string> placeholder: "Select...";
+    // The choices are still being read; the list says so instead of "No match".
+    in property <bool> loading;
+    // Accessible name of the text input.
+    in property <string> label;
+    // Shows the hovered or highlighted entry in full on a line under the
+    // list while its row elides it.
+    in property <bool> show-full-name;
+    in-out property <int> selected-index: -1;
+    out property <bool> list-open: false;
+    callback selected(int);
+
+    in property <length> field-height;
+    in property <length> field-padding;
+    in property <length> field-radius;
+    in property <length> font-size;
+    in property <length> focus-border-width;
+    in property <color> focus-border;
+    in property <color> field-background;
+    in property <color> text-color;
+    in property <color> detail-color;
+    in property <color> disabled-text-color;
+    in property <length> list-row-height;
+    in property <int> list-max-rows;
+    in property <length> list-gap;
+    in property <length> list-border-width;
+    in property <color> list-background;
+    in property <color> list-border;
+    in property <color> highlight-background;
+    in property <color> hover-background;
+
+    property <string> query;
+    property <int> highlight: 0;
+    property <[int]> filtered: Fuzzy.matches(root.query, root.model, root.pinned);
+    property <string> current: root.selected-index >= 0 && root.selected-index < root.model.length
+        ? root.model[root.selected-index] : "";
+    // The row whose full text the line under the list shows: the hovered row,
+    // else the highlighted one.
+    property <int> hovered: -1;
+    property <int> full-row: root.hovered >= 0 && root.hovered < root.filtered.length ? root.hovered : root.highlight;
+    property <string> full-text: root.full-row >= 0 && root.full-row < root.filtered.length
+        ? root.model[root.filtered[root.full-row]] : "";
+    property <length> row-text-width: root.width - 2 * root.list-border-width - 2 * root.field-padding;
+    property <bool> full-shown: root.show-full-name && root.full-text != "" && full-measure.preferred-width > root.row-text-width;
+    property <length> rows-height: max(min(root.filtered.length, root.list-max-rows), 1) * root.list-row-height;
+
+    min-height: root.field-height;
+    max-height: root.field-height;
+    forward-focus: input;
+    background: root.field-background;
+    border-radius: root.field-radius;
+    border-width: input.has-focus ? root.focus-border-width : 0px;
+    border-color: root.focus-border;
+
+    // Handles a navigation key of the focused field before its `TextInput`
+    // sees it; returns whether the key was consumed.
+    public function handle-key(text: string, control: bool) -> bool {
+        if text == Key.DownArrow {
+            root.move(1);
+            return true;
+        }
+        if text == Key.UpArrow {
+            root.move(-1);
+            return true;
+        }
+        if text == Key.Return && !control {
+            if root.list-open {
+                root.pick(root.highlight);
+            } else {
+                root.list-open = true;
+            }
+            return true;
+        }
+        if text == Key.Escape && root.list-open {
+            root.close();
+            return true;
+        }
+        return false;
+    }
+
+    public function close() {
+        root.list-open = false;
+        root.query = "";
+        root.reset-highlight();
+    }
+
+    // The highlight starts on the current choice when the list shows every
+    // entry, and on the first match after the pinned entries while a query
+    // narrows it.
+    function reset-highlight() {
+        root.highlight = root.query == "" ? max(root.selected-index, 0)
+            : root.filtered.length > root.pinned ? root.pinned : 0;
+        list-flick.content-y = 0px;
+        root.scroll-to-highlight();
+    }
+
+    function scroll-to-highlight() {
+        if root.highlight * root.list-row-height < -list-flick.content-y {
+            list-flick.content-y = -root.highlight * root.list-row-height;
+        } else if (root.highlight + 1) * root.list-row-height > -list-flick.content-y + list-flick.height {
+            list-flick.content-y = list-flick.height - (root.highlight + 1) * root.list-row-height;
+        }
+    }
+
+    function pick(row: int) {
+        if row < 0 || row >= root.filtered.length || root.disabled[root.filtered[row]] {
+            return;
+        }
+        root.selected-index = root.filtered[row];
+        root.selected(root.filtered[row]);
+        root.close();
+    }
+
+    // Opens a closed list; on an open one moves the highlight, never onto a
+    // disabled entry.
+    function move(delta: int) {
+        if !root.list-open {
+            root.list-open = true;
+            return;
+        }
+        let next = clamp(root.highlight + delta, 0, max(root.filtered.length - 1, 0));
+        if root.disabled[root.filtered[next]] {
+            return;
+        }
+        root.highlight = next;
+        root.scroll-to-highlight();
+    }
+
+    changed filtered => {
+        root.highlight = clamp(root.highlight, 0, max(root.filtered.length - 1, 0));
+    }
+
+    out property <bool> focused: input.has-focus;
+    changed focused => {
+        root.query = "";
+        root.reset-highlight();
+        root.list-open = root.focused;
+    }
+
+    Rectangle {
+        Text {
+            x: root.field-padding;
+            width: parent.width - 2 * root.field-padding;
+            height: parent.height;
+            text: root.query != "" ? "" : root.current != "" ? root.current : root.placeholder;
+            color: root.current != "" && !root.list-open ? root.text-color : root.detail-color;
+            font-size: root.font-size;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+
+        input := TextInput {
+            x: root.field-padding;
+            width: parent.width - 2 * root.field-padding;
+            height: parent.height;
+            text <=> root.query;
+            color: root.text-color;
+            font-size: root.font-size;
+            vertical-alignment: center;
+            single-line: true;
+            accessible-role: text-input;
+            accessible-label: root.label;
+            edited => {
+                root.list-open = true;
+                root.reset-highlight();
+            }
+        }
+
+        TouchArea {
+            clicked => {
+                if input.has-focus {
+                    root.list-open = !root.list-open;
+                } else {
+                    input.focus();
+                    root.list-open = true;
+                }
+            }
+        }
+    }
+
+    list := Rectangle {
+        visible: root.list-open;
+        y: root.height + root.list-gap;
+        width: root.width;
+        height: root.rows-height + (root.full-shown ? full-line.height : 0px) + 2 * root.list-border-width;
+        background: root.list-background;
+        border-radius: root.field-radius;
+        border-width: root.list-border-width;
+        border-color: root.list-border;
+
+        if root.filtered.length == 0: Text {
+            x: root.field-padding;
+            text: root.loading ? "Loading..." : "No match";
+            color: root.detail-color;
+            font-size: root.font-size;
+            vertical-alignment: center;
+        }
+        list-flick := Flickable {
+            x: root.list-border-width;
+            y: root.list-border-width;
+            width: parent.width - 2 * root.list-border-width;
+            height: root.rows-height;
+            content-height: root.filtered.length * root.list-row-height;
+            for index[row] in root.filtered: list-row := Rectangle {
+                y: row * root.list-row-height;
+                height: root.list-row-height;
+                background: row == root.highlight ? root.highlight-background
+                    : row-touch.has-hover && !root.disabled[index] ? root.hover-background
+                    : transparent;
+                HorizontalLayout {
+                    padding-left: root.field-padding;
+                    padding-right: root.field-padding;
+                    spacing: root.field-padding;
+                    row-text := Text {
+                        horizontal-stretch: 1;
+                        text: root.model[index];
+                        color: root.disabled[index] ? root.disabled-text-color
+                            : row == root.highlight ? root.text-color
+                            : index == root.selected-index ? root.text-color : root.detail-color;
+                        font-size: root.font-size;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                    if root.details[index] != "": row-detail := Text {
+                        horizontal-stretch: 0;
+                        text: root.details[index];
+                        color: row == root.highlight ? root.text-color : root.detail-color;
+                        font-size: root.font-size;
+                        vertical-alignment: center;
+                    }
+                }
+                row-touch := TouchArea {
+                    clicked => { root.pick(row); }
+                    changed has-hover => {
+                        if self.has-hover {
+                            root.hovered = row;
+                        } else if root.hovered == row {
+                            root.hovered = -1;
+                        }
+                    }
+                }
+            }
+        }
+        // Measures the full text on one line; never drawn.
+        full-measure := Text {
+            visible: false;
+            text: root.full-text;
+            font-size: root.font-size;
+        }
+        full-line := Rectangle {
+            visible: root.full-shown;
+            x: root.list-border-width;
+            y: root.list-border-width + root.rows-height;
+            width: parent.width - 2 * root.list-border-width;
+            height: full-line-text.preferred-height + root.field-padding;
+            full-line-text := Text {
+                x: root.field-padding;
+                y: root.field-padding / 2;
+                width: parent.width - 2 * root.field-padding;
+                text: root.full-text;
+                color: root.text-color;
+                font-size: root.font-size;
+                wrap: char-wrap;
+            }
+        }
+    }
+}

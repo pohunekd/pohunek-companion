@@ -31,11 +31,12 @@ use pohunek_companion_core::{
     AttachConfig, AttachError, Config, DaemonConfig, DialogHost, GroupError, GroupPlacement,
     GroupSection, HostConfig, HostConnection, HostEntry, HostOption, INBOX_ID, IsolationSupport,
     LOCAL_HOST, LayoutConfig, LayoutStore, LiveHost, LiveUpdate, NEEDS_YOU_ID, OpenConfig,
-    OpenKind, OwnerState, PlacementRule, ProjectChip, ProjectSelection, SessionFilter, SessionKey,
-    SessionRow, StateChip, StatusLine, StatusLines, SubSessionTree, TraySummary, View, ViewConfig,
-    WriteOutcome, attach, clip_display, dialog_hosts, discover_records, filter_sections,
-    fold_sections, host_naming_this_machine, host_options, host_status_line, layout_path,
-    name_from_input, open, plan_discovery, project_chips, rename_session, run_live, set_route,
+    OpenKind, OwnerState, PlacementRule, ProjectOption, ProjectSelection,
+    SessionFilter, SessionKey, SessionRow, StateChip, StatusLine, StatusLines, SubSessionTree,
+    TraySummary, View, ViewConfig, WriteOutcome, attach, clip_display, dialog_hosts,
+    discover_records, filter_sections, fold_sections, fuzzy_matches, host_naming_this_machine,
+    host_options, host_status_line, layout_path, name_from_input, open, pinned_project_options,
+    plan_discovery, project_options, rename_session, run_live, set_route,
     state_chips, state_from_key, write_group,
 };
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
@@ -144,7 +145,7 @@ struct Arranged {
     sections: Vec<GroupSection>,
     placed: Placements,
     owner_groups: Vec<(String, String)>,
-    project_chips: Vec<ProjectChip>,
+    project_options: Vec<ProjectOption>,
     project_index: usize,
     /// Id of a project with the selected label, for the New session button;
     /// the selected host's project wins, else the first seen.
@@ -161,9 +162,26 @@ fn host_key(option: &HostOption) -> String {
     option.target.clone().unwrap_or_default()
 }
 
-/// The identifier the window sends back for a project chip; stable across
-/// session list changes, unlike the chip's position.
-fn chip_key(selection: &ProjectSelection) -> String {
+/// Handler of the `Fuzzy.matches` callback of every window.
+pub(crate) fn fuzzy_handler()
+-> impl Fn(slint::SharedString, ModelRc<slint::SharedString>, i32) -> ModelRc<i32> {
+    |query, items, pinned| {
+        let items: Vec<slint::SharedString> = items.iter().collect();
+        let matched: Vec<i32> = fuzzy_matches(
+            query.as_str(),
+            &items,
+            usize::try_from(pinned).unwrap_or_default(),
+        )
+        .into_iter()
+        .filter_map(|index| i32::try_from(index).ok())
+        .collect();
+        ModelRc::new(VecModel::from(matched))
+    }
+}
+
+/// The identifier the window sends back for a project filter entry; stable
+/// across session list changes, unlike the entry's position.
+fn project_key(selection: &ProjectSelection) -> String {
     match selection {
         ProjectSelection::All => "all".to_owned(),
         ProjectSelection::NoProject => "none".to_owned(),
@@ -171,8 +189,8 @@ fn chip_key(selection: &ProjectSelection) -> String {
     }
 }
 
-/// The sessions of the selected host, or all of them; the project and state
-/// chips offer only what exists there.
+/// The sessions of the selected host, or all of them; the project filter and
+/// the state chips offer only what exists there.
 fn host_rows(state: &LayoutState) -> Vec<SessionRow> {
     match state.filter.host() {
         Some(host) => state
@@ -224,7 +242,11 @@ fn arrange(state: &LayoutState) -> Arranged {
         sessions = state.rows.len(),
         "filter and present"
     );
-    let (project_chips, project_index) = project_chips(&host_rows(state), state.filter.project());
+    let (project_options, project_index) = project_options(
+        &host_rows(state),
+        state.filter.project(),
+        state.filter.states(),
+    );
     Arranged {
         filter_empty: state.filter.is_active()
             && !state.rows.is_empty()
@@ -233,7 +255,7 @@ fn arrange(state: &LayoutState) -> Arranged {
         show_sub_sessions: state.filter.shows_sub_sessions(),
         host_options: host_options(&state.hosts, state.filter.host()),
         sections,
-        project_chips,
+        project_options,
         project_index,
         filter_project_id: selected_project_id(state),
         placed: layout
@@ -256,9 +278,9 @@ fn arrange(state: &LayoutState) -> Arranged {
     }
 }
 
-/// Replaces a chip row's name model only when the names differ: a new model
-/// makes the repeater recreate every chip, which drops a click whose press and
-/// release straddle a session update.
+/// Replaces a name model only when the names differ: a new model makes the
+/// repeater recreate every chip or list row, which drops a click whose press
+/// and release straddle a session update.
 fn set_chip_names(
     current: ModelRc<slint::SharedString>,
     names: Vec<slint::SharedString>,
@@ -275,7 +297,7 @@ fn show_arranged(window: &AppWindow, arranged: Arranged) {
         sections,
         placed,
         owner_groups,
-        project_chips,
+        project_options,
         project_index,
         filter_project_id,
         state_chips,
@@ -338,17 +360,26 @@ fn show_arranged(window: &AppWindow, arranged: Arranged) {
     );
     window.set_project_index(i32::try_from(project_index).unwrap_or_default());
     window.set_filter_project_id(filter_project_id.into());
+    window.set_project_pinned(
+        i32::try_from(pinned_project_options(&project_options)).unwrap_or_default(),
+    );
     window.set_project_keys(ModelRc::new(VecModel::from(
-        project_chips
+        project_options
             .iter()
-            .map(|chip| slint::SharedString::from(chip_key(&chip.selection)))
+            .map(|option| slint::SharedString::from(project_key(&option.selection)))
+            .collect::<Vec<_>>(),
+    )));
+    window.set_project_counts(ModelRc::new(VecModel::from(
+        project_options
+            .iter()
+            .map(|option| slint::SharedString::from(option.count.to_string()))
             .collect::<Vec<_>>(),
     )));
     set_chip_names(
         window.get_project_names(),
-        project_chips
+        project_options
             .into_iter()
-            .map(|chip| slint::SharedString::from(chip.label))
+            .map(|option| slint::SharedString::from(option.label))
             .collect(),
         |names| window.set_project_names(names),
     );
@@ -507,7 +538,7 @@ enum LayoutRequest {
     ReturnToRule(SessionKey),
     /// The text of the filter field.
     SetFilter(String),
-    /// The key (`chip_key`) of the project chip the owner picked.
+    /// The key (`project_key`) of the project filter entry the owner picked.
     SetProject(String),
     /// The key (`state_key`, or [`SUB_SESSIONS_CHIP`]) of the state chip the
     /// owner toggled.
@@ -642,16 +673,20 @@ fn apply_request(state: &mut LayoutState, request: LayoutRequest) -> Refusal {
             Refusal::default()
         }
         LayoutRequest::SetProject(key) => {
-            let (chips, _) = project_chips(&host_rows(state), state.filter.project());
-            match chips
+            let (options, _) = project_options(
+                &host_rows(state),
+                state.filter.project(),
+                state.filter.states(),
+            );
+            match options
                 .into_iter()
-                .find(|chip| chip_key(&chip.selection) == key)
+                .find(|option| project_key(&option.selection) == key)
             {
-                Some(chip) => {
-                    state.filter.toggle_project(chip.selection);
+                Some(option) => {
+                    state.filter.toggle_project(option.selection);
                     store_filter(state);
                 }
-                None => warn!(chip = %key, "project chip is no longer offered"),
+                None => warn!(entry = %key, "project filter entry is no longer offered"),
             }
             Refusal::default()
         }
@@ -1723,6 +1758,7 @@ fn run_sidebar() -> Result<(), slint::PlatformError> {
         select_accessory_backend()?;
     }
     let window = AppWindow::new()?;
+    window.global::<Fuzzy>().on_matches(fuzzy_handler());
     window.set_log_error(log_error.into());
     // Compositor window rules match on this id (Wayland app_id); it needs the
     // platform, which the first component creates, and must precede show().

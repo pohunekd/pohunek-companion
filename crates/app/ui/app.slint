@@ -1,6 +1,7 @@
 import { AboutSlint, ScrollView } from "std-widgets.slint";
 import { ChoiceChips } from "choice_chips.slint";
 import { SearchField } from "search_field.slint";
+import { SearchSelectBase } from "search_select.slint";
 
 export enum OwnerStateKind { needs-owner, working, idle, runtime-problem, ended, no-agent-state }
 
@@ -137,6 +138,13 @@ export global Theme {
     out property <color> chip-background: #2b2d31;
     out property <color> chip-hover-background: #35383d;
     out property <color> chip-selected-background: #4a6fa5;
+    // The project filter's list: its row height, the gap under the search
+    // field, the most rows shown at once, and the rows kept free under the
+    // list for the line that shows a long name in full.
+    out property <length> project-list-row-height: 26px;
+    out property <length> project-list-gap: 2px;
+    out property <int> project-list-max-rows: 12;
+    out property <int> project-list-reserved-rows: 2;
     out property <length> group-header-height: 24px;
     out property <length> group-spacing: 8px;
     out property <length> group-button-width: 22px;
@@ -1700,6 +1708,77 @@ component SetupPanel inherits Rectangle {
     }
 }
 
+// The project filter's open state: a search field over the filter's button
+// and the list under it. A click outside, Escape or Tab closes it.
+component ProjectPicker inherits Rectangle {
+    in property <[string]> names;
+    in property <[string]> counts;
+    in property <int> pinned;
+    in property <int> selected-index;
+    // Place and width of the filter's button row in the window.
+    in property <length> anchor-x;
+    in property <length> anchor-y;
+    in property <length> anchor-width;
+    // The picked position in `names`.
+    callback picked(int);
+    callback close();
+
+    backdrop := TouchArea {
+        clicked => { root.close(); }
+    }
+    keys := FocusScope {
+        x: root.anchor-x;
+        y: root.anchor-y;
+        width: root.anchor-width;
+        height: Theme.chip-height;
+        capture-key-pressed(event) => {
+            if search.handle-key(event.text, event.modifiers.control) {
+                return accept;
+            }
+            if event.text == Key.Escape || event.text == Key.Tab || event.text == Key.Backtab {
+                root.close();
+                return accept;
+            }
+            reject
+        }
+        search := SearchSelectBase {
+            init => { self.focus(); }
+            model: root.names;
+            details: root.counts;
+            pinned: root.pinned;
+            selected-index: root.selected-index;
+            show-full-name: true;
+            placeholder: "Search projects";
+            label: "Search projects";
+            field-height: Theme.chip-height;
+            field-padding: Theme.field-padding;
+            field-radius: Theme.chip-radius;
+            font-size: Theme.chip-font-size;
+            focus-border-width: Theme.field-border;
+            focus-border: Theme.field-focus-border;
+            field-background: Theme.field-background;
+            text-color: Theme.text;
+            detail-color: Theme.detail;
+            disabled-text-color: Theme.detail;
+            list-row-height: Theme.project-list-row-height;
+            // The list never reaches below the window.
+            list-max-rows: clamp(floor((root.height - root.anchor-y - Theme.chip-height - Theme.window-padding) / Theme.project-list-row-height) - Theme.project-list-reserved-rows, 1, Theme.project-list-max-rows);
+            list-gap: Theme.project-list-gap;
+            list-border-width: Theme.field-border;
+            list-background: Theme.chip-background;
+            list-border: Theme.badge-background;
+            highlight-background: Theme.chip-selected-background;
+            hover-background: Theme.chip-hover-background;
+            selected(index) => { root.picked(index); }
+            changed list-open => {
+                if !self.list-open {
+                    root.close();
+                }
+            }
+        }
+    }
+}
+
 export component AppWindow inherits Window {
     title: "Pohunek Companion";
     icon: @image-url("../../../assets/icons/pohunek-app-256.png");
@@ -1804,12 +1883,23 @@ export component AppWindow inherits Window {
     // Owner groups in display order.
     in property <[OwnerGroupData]> owner-groups;
     callback view-selected(int);
-    // The project chips: labels, the keys sent back on a click, and the
-    // selected position.
+    // The project filter's entries: labels, session counts, the keys sent
+    // back on a pick, the selected position, and how many leading entries
+    // ("All projects", "No project") stay listed while a query narrows the
+    // list.
     in property <[string]> project-names;
+    in property <[string]> project-counts;
     in property <[string]> project-keys;
-    in-out property <int> project-index;
+    in property <int> project-index;
+    in property <int> project-pinned;
     callback project-selected(string);
+    // The project filter's list is open.
+    property <bool> project-picker-open;
+    changed project-picker-open => {
+        if !self.project-picker-open {
+            project-button.focus();
+        }
+    }
     // The Hosts dropdown: labels with connection state, the keys sent back on
     // a pick (empty for all hosts), and which entry is selected. No entries
     // while only the local host exists, which hides the button.
@@ -1923,12 +2013,17 @@ export component AppWindow inherits Window {
     // The filter text changed by typing or clearing.
     callback filter-changed(string);
 
-    // Ctrl+F (Cmd+F on macOS) focuses the filter field from anywhere.
+    // Ctrl+F (Cmd+F on macOS) focuses the filter field and Ctrl+P (Cmd+P)
+    // opens the project filter's list, from anywhere.
     window-keys := FocusScope {
       init => { self.focus(); }
       capture-key-pressed(event) => {
         if (event.modifiers.control || event.modifiers.meta) && event.text == "f" {
             filter-edit.focus();
+            return accept;
+        }
+        if (event.modifiers.control || event.modifiers.meta) && event.text == "p" && !root.setup-open {
+            root.project-picker-open = true;
             return accept;
         }
         reject
@@ -1986,20 +2081,51 @@ export component AppWindow inherits Window {
                 }
             }
         }
-        project-select := ChoiceChips {
-            model: root.project-names;
-            selected-index <=> root.project-index;
-            chip-height: Theme.chip-height;
-            chip-padding: Theme.chip-padding;
-            chip-radius: Theme.chip-radius;
-            chip-spacing: Theme.chip-spacing;
-            font-size: Theme.chip-font-size;
-            chip-background: Theme.chip-background;
-            chip-hover-background: Theme.chip-hover-background;
-            chip-selected-background: Theme.chip-selected-background;
-            text-color: Theme.detail;
-            selected-text-color: Theme.text;
-            selected(index) => { root.project-selected(root.project-keys[index]); }
+        // The project filter: one button naming the selected project. A click,
+        // or Enter, Space or Down on the focused button, opens the list.
+        project-button := FocusScope {
+            height: Theme.chip-height;
+            key-pressed(event) => {
+                if event.text == Key.Return || event.text == " " || event.text == Key.DownArrow {
+                    root.project-picker-open = true;
+                    return accept;
+                }
+                reject
+            }
+            project-chip := Rectangle {
+                x: 0;
+                width: min(project-chip-row.preferred-width, parent.width);
+                border-radius: Theme.chip-radius;
+                border-width: project-button.has-focus ? Theme.field-border : 0px;
+                border-color: Theme.text;
+                background: root.project-index > 0 ? Theme.chip-selected-background : project-touch.has-hover ? Theme.chip-hover-background : Theme.chip-background;
+                project-chip-row := HorizontalLayout {
+                    padding-left: Theme.chip-padding;
+                    padding-right: Theme.chip-padding;
+                    spacing: Theme.chip-spacing;
+                    project-label := Text {
+                        horizontal-stretch: 1;
+                        text: root.project-names[root.project-index];
+                        font-size: Theme.chip-font-size;
+                        color: root.project-index > 0 ? Theme.text : Theme.detail;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                    Text {
+                        horizontal-stretch: 0;
+                        text: "\u{25be}";
+                        font-size: Theme.chip-font-size;
+                        color: root.project-index > 0 ? Theme.text : Theme.detail;
+                        vertical-alignment: center;
+                    }
+                }
+                project-touch := TouchArea {
+                    mouse-cursor: pointer;
+                    accessible-role: button;
+                    accessible-label: "Project filter: " + root.project-names[root.project-index];
+                    clicked => { root.project-picker-open = true; }
+                }
+            }
         }
         state-select := ChoiceChips {
             model: root.state-names;
@@ -2335,6 +2461,24 @@ export component AppWindow inherits Window {
             }
         }
     }
+    }
+    if root.project-picker-open: project-picker := ProjectPicker {
+        width: root.width;
+        height: root.height;
+        names: root.project-names;
+        counts: root.project-counts;
+        pinned: root.project-pinned;
+        selected-index: root.project-index;
+        anchor-x: project-button.absolute-position.x;
+        anchor-y: project-button.absolute-position.y;
+        anchor-width: project-button.width;
+        // Picking the selected entry again keeps it selected.
+        picked(index) => {
+            if index != root.project-index {
+                root.project-selected(root.project-keys[index]);
+            }
+        }
+        close => { root.project-picker-open = false; }
     }
     if root.setup-open: setup-panel := SetupPanel {
         width: root.width;

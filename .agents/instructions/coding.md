@@ -43,7 +43,9 @@
 - UI lives in `.slint` files under `crates/*/ui/`; Rust exposes models and
   callbacks. Do not build UI trees from Rust.
 - A choice among a few fixed options is a chip row (`ChoiceChips` in
-  `crates/app/ui/choice_chips.slint`), never a `ComboBox`.
+  `crates/app/ui/choice_chips.slint`), never a `ComboBox`. A choice whose
+  number of entries is not bounded (projects, hosts, agents) is a searchable
+  list (`SearchSelectBase` in `crates/app/ui/search_select.slint`).
 - Design tokens (spacing, colours, sizes) are global `.slint` properties, not
   literals scattered across components.
 - Per-session actions live in the session row's right-click context menu
