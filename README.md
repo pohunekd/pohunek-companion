@@ -67,12 +67,13 @@ project or by Work item.
 
 ### Filters
 
-Chips narrow the list by project and by state, and a text filter (Ctrl+F, or
-Cmd+F on macOS) searches names. Ended sessions are hidden until you turn their
-chip on.
+A project filter and state chips narrow the list, and a text filter (Ctrl+F, or
+Cmd+F on macOS) searches names. The project filter is one button that opens a
+searchable list (Ctrl+P, or Cmd+P on macOS). Ended sessions are hidden until
+you turn their chip on.
 
 <p align="center">
-  <img src="docs/screenshots/filters.png" alt="A project chip and the Ended chip active, showing only that project's sessions" width="320">
+  <img src="docs/screenshots/filters.png" alt="One project picked in the project filter and the Ended chip active, showing only that project's sessions" width="320">
 </p>
 
 ### Session actions and details

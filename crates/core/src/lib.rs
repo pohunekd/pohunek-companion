@@ -82,9 +82,9 @@ pub use discovery::{
 };
 pub use error::CoreError;
 pub use filter::{
-    HostConnection, HostEntry, HostOption, ProjectChip, ProjectSelection, SessionFilter, StateChip,
-    StateSelection, StoredFilter, filter_sections, fuzzy_matches, host_options, project_chips,
-    state_chips, state_from_key, state_key,
+    HostConnection, HostEntry, HostOption, ProjectOption, ProjectSelection, SessionFilter,
+    StateChip, StateSelection, StoredFilter, filter_sections, fuzzy_matches, host_options,
+    pinned_project_options, project_options, state_chips, state_from_key, state_key,
 };
 pub use group_key::{
     GROUP_KEY, GroupNameProblem, GroupValue, INBOX_VALUE, check_group_name, parse_group_value,

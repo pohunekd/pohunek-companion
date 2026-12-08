@@ -185,22 +185,35 @@ impl ProjectSelection {
     }
 }
 
-/// One chip of the project row.
+/// One entry of the project filter's list.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ProjectChip {
+pub struct ProjectOption {
     pub label: String,
     pub selection: ProjectSelection,
+    /// Sessions the entry selects among `rows` in the shown states.
+    pub count: usize,
 }
 
-/// The project chips for the current sessions: "All", one chip per project
-/// label (the same label on several hosts is one chip) ordered by label
-/// ignoring case, then "No project" when some session has none. The selected
-/// project keeps its chip even when no session belongs to it any more.
-/// Returns the chips and the index of the selected one.
-pub fn project_chips(
+/// Entries that lead the project filter's list and stay listed while a query
+/// narrows it: "All projects" and "No project".
+pub fn pinned_project_options(options: &[ProjectOption]) -> usize {
+    options
+        .iter()
+        .take_while(|option| !matches!(option.selection, ProjectSelection::Project(_)))
+        .count()
+}
+
+/// The project filter's entries for the current sessions: "All projects",
+/// "No project" when some session has none, then one entry per project label
+/// (the same label on several hosts is one entry) ordered by label ignoring
+/// case. The selected project keeps its entry even when no session belongs to
+/// it any more. Each entry counts its sessions in the shown `states`. Returns
+/// the entries and the index of the selected one.
+pub fn project_options(
     rows: &[SessionRow],
     selected: &ProjectSelection,
-) -> (Vec<ProjectChip>, usize) {
+    states: &StateSelection,
+) -> (Vec<ProjectOption>, usize) {
     let mut labels: Vec<&str> = Vec::new();
     for project in rows.iter().filter_map(|row| row.project.as_ref()) {
         if !labels.contains(&project.label.as_str()) {
@@ -213,25 +226,28 @@ pub fn project_chips(
         labels.push(wanted);
     }
     labels.sort_by_cached_key(|label| (lowercase_chars(label), label.to_string()));
-    let mut chips = vec![ProjectChip {
-        label: "All".to_owned(),
-        selection: ProjectSelection::All,
-    }];
-    chips.extend(labels.into_iter().map(|label| ProjectChip {
+    let option = |label: &str, selection: ProjectSelection| ProjectOption {
         label: label.to_owned(),
-        selection: ProjectSelection::Project(label.to_owned()),
-    }));
+        count: rows
+            .iter()
+            .filter(|row| states.contains(row.owner_state) && selection.admits(row))
+            .count(),
+        selection,
+    };
+    let mut options = vec![option("All projects", ProjectSelection::All)];
     if rows.iter().any(|row| row.project.is_none()) || *selected == ProjectSelection::NoProject {
-        chips.push(ProjectChip {
-            label: "No project".to_owned(),
-            selection: ProjectSelection::NoProject,
-        });
+        options.push(option("No project", ProjectSelection::NoProject));
     }
-    let index = chips
+    options.extend(
+        labels
+            .into_iter()
+            .map(|label| option(label, ProjectSelection::Project(label.to_owned()))),
+    );
+    let index = options
         .iter()
-        .position(|chip| chip.selection == *selected)
+        .position(|option| option.selection == *selected)
         .unwrap_or(0);
-    (chips, index)
+    (options, index)
 }
 
 /// Connection state of a followed host, as the Hosts dropdown shows it.
@@ -489,16 +505,16 @@ fn is_subsequence(needle: &[char], haystack: &[char]) -> bool {
 
 /// Indices of the items that match every whitespace-separated token of
 /// `query` as a case-insensitive subsequence, in their original order. An
-/// empty query matches every item. Drives the New session dialog's searchable
-/// selects.
-pub fn fuzzy_matches<S: AsRef<str>>(query: &str, items: &[S]) -> Vec<usize> {
+/// empty query matches every item, and the first `pinned` items match every
+/// query. Drives the searchable selects.
+pub fn fuzzy_matches<S: AsRef<str>>(query: &str, items: &[S], pinned: usize) -> Vec<usize> {
     let tokens: Vec<Vec<char>> = query.split_whitespace().map(lowercase_chars).collect();
     items
         .iter()
         .enumerate()
-        .filter(|(_, item)| {
+        .filter(|(index, item)| {
             let text = lowercase_chars(item.as_ref());
-            tokens.iter().all(|token| is_subsequence(token, &text))
+            *index < pinned || tokens.iter().all(|token| is_subsequence(token, &text))
         })
         .map(|(index, _)| index)
         .collect()
@@ -597,12 +613,22 @@ mod tests {
     #[test]
     fn fuzzy_matches_keeps_order_and_ignores_case_and_blank_queries() {
         let items = ["Proj-Alpha", "proj-beta", "gamma", "delta-build"];
-        assert_eq!(fuzzy_matches("", &items), [0, 1, 2, 3]);
-        assert_eq!(fuzzy_matches("  ", &items), [0, 1, 2, 3]);
-        assert_eq!(fuzzy_matches("PRB", &items), [1]);
-        assert_eq!(fuzzy_matches("a", &items), [0, 1, 2, 3]);
-        assert_eq!(fuzzy_matches("pj al", &items), [0]);
-        assert!(fuzzy_matches("zzz", &items).is_empty());
+        assert_eq!(fuzzy_matches("", &items, 0), [0, 1, 2, 3]);
+        assert_eq!(fuzzy_matches("  ", &items, 0), [0, 1, 2, 3]);
+        assert_eq!(fuzzy_matches("PRB", &items, 0), [1]);
+        assert_eq!(fuzzy_matches("a", &items, 0), [0, 1, 2, 3]);
+        assert_eq!(fuzzy_matches("pj al", &items, 0), [0]);
+        assert!(fuzzy_matches("zzz", &items, 0).is_empty());
+    }
+
+    #[test]
+    fn pinned_items_match_every_query_and_the_rest_are_narrowed() {
+        let items = ["All projects", "No project", "Alpha", "beta"];
+        assert_eq!(fuzzy_matches("", &items, 2), [0, 1, 2, 3]);
+        assert_eq!(fuzzy_matches("bt", &items, 2), [0, 1, 3]);
+        assert_eq!(fuzzy_matches("zzz", &items, 2), [0, 1]);
+        // More pinned items than items pins all of them.
+        assert_eq!(fuzzy_matches("zzz", &items, 9), [0, 1, 2, 3]);
     }
 
     #[test]
@@ -724,32 +750,63 @@ mod tests {
         assert!(filter_sections(sections, &filter).is_empty());
     }
 
+    fn option_labels(options: &[ProjectOption]) -> Vec<&str> {
+        options.iter().map(|o| o.label.as_str()).collect()
+    }
+
     #[test]
-    fn chips_are_ordered_by_label_with_no_project_last() {
-        let (chips, index) = project_chips(&sample(), &ProjectSelection::All);
-        let labels: Vec<_> = chips.iter().map(|c| c.label.as_str()).collect();
-        assert_eq!(labels, ["All", "Alpha", "beta", "No project"]);
+    fn options_lead_with_all_and_no_project_then_follow_label_order() {
+        let states = StateSelection::default();
+        let (options, index) = project_options(&sample(), &ProjectSelection::All, &states);
+        assert_eq!(
+            option_labels(&options),
+            ["All projects", "No project", "Alpha", "beta"]
+        );
         assert_eq!(index, 0);
-        let (_, index) = project_chips(&sample(), &project_sel("beta"));
-        assert_eq!(index, 2);
+        assert_eq!(pinned_project_options(&options), 2);
+        let (_, index) = project_options(&sample(), &project_sel("beta"), &states);
+        assert_eq!(index, 3);
         let with_project: Vec<_> = sample()
             .into_iter()
             .filter(|r| r.project.is_some())
             .collect();
-        let (chips, _) = project_chips(&with_project, &ProjectSelection::All);
-        assert_eq!(chips.last().map(|c| c.label.as_str()), Some("beta"));
+        let (options, _) = project_options(&with_project, &ProjectSelection::All, &states);
+        assert_eq!(option_labels(&options), ["All projects", "Alpha", "beta"]);
+        assert_eq!(pinned_project_options(&options), 1);
     }
 
     #[test]
-    fn one_label_on_several_hosts_is_one_chip_that_filters_every_host() {
+    fn an_option_counts_its_sessions_in_the_shown_states() {
+        let mut rows = sample();
+        rows[3].owner_state = OwnerState::Ended;
+        let counts = |states: &StateSelection| -> Vec<usize> {
+            project_options(&rows, &ProjectSelection::All, states)
+                .0
+                .iter()
+                .map(|o| o.count)
+                .collect()
+        };
+        let mut states = StateSelection::default();
+        // All projects, No project, Alpha, beta; the ended beta session is hidden.
+        assert_eq!(counts(&states), [3, 1, 1, 1]);
+        states.toggle(OwnerState::Ended);
+        assert_eq!(counts(&states), [4, 1, 1, 2]);
+    }
+
+    #[test]
+    fn one_label_on_several_hosts_is_one_option_that_filters_every_host() {
         let mut remote = project_row("5", "remote-build", Some(("p-remote", "beta")));
         remote.key.host = "host-b".into();
         let mut rows = sample();
         rows.push(remote);
-        let (chips, index) = project_chips(&rows, &project_sel("beta"));
-        let labels: Vec<_> = chips.iter().map(|c| c.label.as_str()).collect();
-        assert_eq!(labels, ["All", "Alpha", "beta", "No project"]);
-        assert_eq!(index, 2);
+        let (options, index) =
+            project_options(&rows, &project_sel("beta"), &StateSelection::default());
+        assert_eq!(
+            option_labels(&options),
+            ["All projects", "No project", "Alpha", "beta"]
+        );
+        assert_eq!(index, 3);
+        assert_eq!(options[3].count, 3);
         let mut filter = SessionFilter::default();
         filter.set_project(project_sel("beta"));
         let matched: Vec<_> = rows
@@ -784,19 +841,27 @@ mod tests {
     }
 
     #[test]
-    fn the_selected_project_keeps_its_chip_after_its_sessions_are_gone() {
+    fn the_selected_project_keeps_its_option_after_its_sessions_are_gone() {
+        let states = StateSelection::default();
         let rows: Vec<_> = sample()
             .into_iter()
             .filter(|r| r.key.session_id != "2")
             .collect();
-        let (chips, index) = project_chips(&rows, &project_sel("Alpha"));
-        let labels: Vec<_> = chips.iter().map(|c| c.label.as_str()).collect();
-        assert_eq!(labels, ["All", "Alpha", "beta", "No project"]);
-        assert_eq!(index, 1);
+        let (options, index) = project_options(&rows, &project_sel("Alpha"), &states);
+        assert_eq!(
+            option_labels(&options),
+            ["All projects", "No project", "Alpha", "beta"]
+        );
+        assert_eq!(index, 2);
+        assert_eq!(options[2].count, 0);
         let only_projects: Vec<_> = rows.into_iter().filter(|r| r.project.is_some()).collect();
-        let (chips, index) = project_chips(&only_projects, &ProjectSelection::NoProject);
-        assert_eq!(chips.last().map(|c| c.label.as_str()), Some("No project"));
-        assert_eq!(index, chips.len() - 1);
+        let (options, index) =
+            project_options(&only_projects, &ProjectSelection::NoProject, &states);
+        assert_eq!(
+            option_labels(&options),
+            ["All projects", "No project", "beta"]
+        );
+        assert_eq!(index, 1);
     }
 
     fn host_entry(target: &str, connection: HostConnection) -> HostEntry {
