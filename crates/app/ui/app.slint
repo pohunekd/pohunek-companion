@@ -104,6 +104,14 @@ export struct BoardRowData {
     can-open: bool,
 }
 
+export struct StatusLineData {
+    key: string,
+    // What makes the line's failure distinct; a dismissal names the signature
+    // it hides, so a stale row cannot hide a newer failure.
+    signature: string,
+    text: string,
+}
+
 export global Theme {
     out property <length> row-height: 36px;
     out property <length> row-radius: 4px;
@@ -117,6 +125,8 @@ export global Theme {
     out property <length> window-padding: 8px;
     out property <length> detail-font-size: 11px;
     out property <length> error-font-size: 13px;
+    // Hit target of a message line's dismiss control.
+    out property <length> message-dismiss-size: 20px;
     out property <length> hosts-button-max-width: 140px;
     out property <length> host-tag-max-width: 110px;
     out property <length> chip-height: 26px;
@@ -250,6 +260,62 @@ component ThemedSearchField inherits SearchField {
     glyph-color: Theme.detail;
     glyph-hover-color: Theme.text;
     selection-background: Theme.field-selection;
+}
+
+// One dismissable line of the sidebar's message area: wrapped text and a
+// dismiss control that keeps its place at any window width.
+component MessageLine inherits Rectangle {
+    in property <string> text;
+    in property <color> text-color: Theme.error;
+    // Accessible name of the dismiss control.
+    in property <string> dismiss-label;
+    // True while the dismiss control itself holds the keyboard focus. The
+    // dismissal destroys the control, so the host decides where focus lands.
+    callback dismissed(bool);
+
+    height: max(line-text.preferred-height, Theme.message-dismiss-size);
+
+    line-text := Text {
+        x: 0;
+        y: 0;
+        width: root.width - Theme.message-dismiss-size - Theme.confirm-spacing;
+        text: root.text;
+        color: root.text-color;
+        font-size: Theme.error-font-size;
+        wrap: word-wrap;
+    }
+    dismiss-scope := FocusScope {
+        x: root.width - self.width;
+        y: 0;
+        width: Theme.message-dismiss-size;
+        height: Theme.message-dismiss-size;
+        accessible-role: button;
+        accessible-label: root.dismiss-label;
+        accessible-action-default => { root.dismissed(dismiss-scope.has-focus); }
+        key-pressed(event) => {
+            if event.text == Key.Return || event.text == " " {
+                root.dismissed(dismiss-scope.has-focus);
+                return accept;
+            }
+            reject
+        }
+        Rectangle {
+            border-radius: Theme.row-radius;
+            border-width: dismiss-scope.has-focus ? Theme.field-border : 0px;
+            border-color: Theme.field-focus-border;
+        }
+        dismiss-touch := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.dismissed(dismiss-scope.has-focus); }
+        }
+        Text {
+            text: "×";
+            color: dismiss-touch.has-hover || dismiss-scope.has-focus ? Theme.text : Theme.detail;
+            font-size: Theme.error-font-size;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
 }
 
 component ActionIcon inherits Rectangle {
@@ -1665,8 +1731,21 @@ export component AppWindow inherits Window {
     in property <[GroupData]> groups;
     // Typed connection or protocol error; empty when the list is valid.
     in property <string> error;
-    // Daemon connection status; empty while connected.
-    in property <string> status;
+    // One line per host, incompatible peer or unknown isolation; empty while all is well.
+    in property <[StatusLineData]> status-lines;
+    // The owner dismissed the message line with this id; a status line is "status:" and its key.
+    // The signature is the failure the row showed; only a status line of the
+    // `status-lines` model carries one, every other line sends an empty string.
+    callback dismiss-message(string, string, bool);
+    // Sends a dismissal and keeps the window's keyboard focus only when the
+    // dismissed control itself had it: a pointer dismiss of a line must not
+    // steal focus from an open text field.
+    function dismiss(id: string, signature: string, had-focus: bool) {
+        root.dismiss-message(id, signature, had-focus);
+        if had-focus {
+            window-keys.focus();
+        }
+    }
     // The manager board's section; false without a `[board]` section, which
     // hides the section and its status line.
     in property <bool> board-enabled;
@@ -1960,53 +2039,48 @@ export component AppWindow inherits Window {
                 edited(value) => { root.filter-changed(value); }
             }
         }
-        if root.error != "": error-text := Text {
+        if root.error != "": error-line := MessageLine {
             text: root.error;
-            color: Theme.error;
-            font-size: Theme.error-font-size;
-            wrap: word-wrap;
+            dismiss-label: "Dismiss error";
+            dismissed(focused) => { root.dismiss("error", "", focused); }
         }
-        if root.status != "": status-text := Text {
-            text: root.status;
-            color: Theme.detail;
-            font-size: Theme.error-font-size;
-            wrap: word-wrap;
+        for line in root.status-lines: status-line := MessageLine {
+            text: line.text;
+            text-color: Theme.detail;
+            dismiss-label: "Dismiss: " + line.text;
+            dismissed(focused) => { root.dismiss("status:" + line.key, line.signature, focused); }
         }
-        if root.board-enabled && root.board-status != "": board-status-text := Text {
+        if root.board-enabled && root.board-status != "": board-status-line := MessageLine {
             text: root.board-status;
-            color: Theme.detail;
-            font-size: Theme.error-font-size;
-            wrap: word-wrap;
+            text-color: Theme.detail;
+            dismiss-label: "Dismiss board status";
+            dismissed(focused) => { root.dismiss("board-status", "", focused); }
         }
-        if root.layout-error != "": layout-error-text := Text {
+        if root.layout-error != "": layout-error-line := MessageLine {
             text: root.layout-error;
-            color: Theme.error;
-            font-size: Theme.error-font-size;
-            wrap: word-wrap;
+            dismiss-label: "Dismiss layout error";
+            dismissed(focused) => { root.dismiss("layout-error", "", focused); }
         }
-        if root.log-error != "": log-error-text := Text {
+        if root.log-error != "": log-error-line := MessageLine {
             text: root.log-error;
-            color: Theme.error;
-            font-size: Theme.error-font-size;
-            wrap: word-wrap;
+            dismiss-label: "Dismiss logging error";
+            dismissed(focused) => { root.dismiss("log-error", "", focused); }
         }
-        if root.attach-error != "": attach-error-text := Text {
+        if root.attach-error != "": attach-error-line := MessageLine {
             text: root.attach-error;
-            color: Theme.error;
-            font-size: Theme.error-font-size;
-            wrap: word-wrap;
+            dismiss-label: "Dismiss attach error";
+            dismissed(focused) => { root.dismiss("attach-error", "", focused); }
         }
-        if root.attach-note != "": attach-note-text := Text {
+        if root.attach-note != "": attach-note-line := MessageLine {
             text: root.attach-note;
-            color: Theme.detail;
-            font-size: Theme.error-font-size;
-            wrap: word-wrap;
+            text-color: Theme.detail;
+            dismiss-label: "Dismiss attach note";
+            dismissed(focused) => { root.dismiss("attach-note", "", focused); }
         }
-        if root.launch-error != "": launch-error-text := Text {
+        if root.launch-error != "": launch-error-line := MessageLine {
             text: root.launch-error;
-            color: Theme.error;
-            font-size: Theme.error-font-size;
-            wrap: word-wrap;
+            dismiss-label: "Dismiss launch error";
+            dismissed(focused) => { root.dismiss("launch-error", "", focused); }
         }
         HorizontalLayout {
             height: Theme.new-group-height;
@@ -2040,11 +2114,10 @@ export component AppWindow inherits Window {
                 }
             }
         }
-        if root.group-error != "": group-error-text := Text {
+        if root.group-error != "": group-error-line := MessageLine {
             text: root.group-error;
-            color: Theme.error;
-            font-size: Theme.error-font-size;
-            wrap: word-wrap;
+            dismiss-label: "Dismiss group error";
+            dismissed(focused) => { root.dismiss("group-error", "", focused); }
         }
         if root.editable && !root.creating-group: new-group-touch := TouchArea {
             height: Theme.new-group-height;
@@ -2087,17 +2160,15 @@ export component AppWindow inherits Window {
                 }
             }
         }
-        if root.open-error != "": open-error-text := Text {
+        if root.open-error != "": open-error-line := MessageLine {
             text: root.open-error;
-            color: Theme.error;
-            font-size: Theme.error-font-size;
-            wrap: word-wrap;
+            dismiss-label: "Dismiss open error";
+            dismissed(focused) => { root.dismiss("open-error", "", focused); }
         }
-        if root.rename-error != "": rename-error-text := Text {
+        if root.rename-error != "": rename-error-line := MessageLine {
             text: root.rename-error;
-            color: Theme.error;
-            font-size: Theme.error-font-size;
-            wrap: word-wrap;
+            dismiss-label: "Dismiss rename error";
+            dismissed(focused) => { root.dismiss("rename-error", "", focused); }
         }
         if root.renaming-id != "": rename-scope := FocusScope {
             height: Theme.field-height;
