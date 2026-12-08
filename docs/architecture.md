@@ -453,8 +453,13 @@ desktop notifications stay with Pohunek's own notification command.
 Each followed host has its own connection state: connected, reconnecting
 (attempt and reason), or refused with a typed protocol error such as
 `version_mismatch` or `daemon_protocol_too_old` (shown with the daemon's
-message). The window status text names every remote host that is not connected
-with its label and reason; the local host keeps its own wording. A remote host
+message). The window status area gives every host that is not connected its
+own line with the host's label and reason; the local host keeps its own
+wording. Each line has a dismiss control: a dismissed line stays hidden while
+the same failure repeats (a growing attempt count is not a new failure) and
+returns after a different failure, or after a reconnect followed by a failure.
+Dismissals live in memory only, and neither the row dimming nor the Hosts
+dropdown follows them. A remote host
 that is not connected keeps its rows with their last-known facts: the rows are
 dimmed, say "host unreachable" on the detail line, offer no attach or row
 action, and are not updated until the host's next seed. An outage does not
@@ -814,8 +819,9 @@ anything it cannot answer is opened on the board.
   `<board.url>/`; any other row offers no open action. The open log line
   carries this target. A problem (no token, token store error, 401, 403,
   unreachable with the reason, version mismatch with both ranges, protocol
-  error) is a line in the window's status area (`AppWindow::board-status-text`),
-  and the last rows stay, dimmed and without actions, until a read succeeds.
+  error) is a line in the window's status area (`AppWindow::board-status-line`),
+  dismissable under the same rule as a host line, and the last rows stay,
+  dimmed and without actions, until a read succeeds.
 - **CLI:** `pohunek-companion board needs` prints one line per row (id,
   `answerable` or `on board`, title) or the error, exiting 1 on an error;
   `--reads N` reads N times `board.poll_interval_secs` apart.

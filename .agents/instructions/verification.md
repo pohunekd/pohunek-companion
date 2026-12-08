@@ -302,7 +302,7 @@ show the owner's real sessions (names, ids, working directories, Work links).
 
 Element ids are `Component::id` from the `.slint` source (for example
 `SessionRow::row-touch`, `SessionRow::name-text`, `AppWindow::session-list`,
-`AppWindow::status-text`); give new elements that agents need to target a
+`AppWindow::status-line`); give new elements that agents need to target a
 stable id. Attach PR screenshots taken this way. `start --windowed` uses the
 real winit backend for checks that need it; it opens a window on the owner's
 screen, so use it only when headless cannot show the behaviour.
