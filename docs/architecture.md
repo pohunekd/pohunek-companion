@@ -487,7 +487,10 @@ projects" while none is selected; drawn like a selected chip otherwise) and
 opens a list over the sidebar: a search field in the button's place and the
 entries under it. "All projects" and "No project" lead the list and stay
 listed whatever is typed; the projects of the selected host follow by label,
-each with the number of its sessions in the shown states. Typing narrows the
+each with the number of sessions in the shown states that it selects,
+sub-sessions included. A count therefore counts sessions, not rows, so "All
+projects" can show a larger number than the rows listed while sub-sessions are
+folded. Typing narrows the
 projects with the dialogs' fuzzy match, Up and Down move the highlight, Enter
 picks, and Escape, Tab or a click outside closes the list without a change.
 Ctrl+P (Cmd+P on macOS) opens it from anywhere in the window, as do Enter,

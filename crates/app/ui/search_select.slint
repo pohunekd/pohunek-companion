@@ -61,7 +61,12 @@ export component SearchSelectBase inherits Rectangle {
     property <int> full-row: root.hovered >= 0 && root.hovered < root.filtered.length ? root.hovered : root.highlight;
     property <string> full-text: root.full-row >= 0 && root.full-row < root.filtered.length
         ? root.model[root.filtered[root.full-row]] : "";
-    property <length> row-text-width: root.width - 2 * root.list-border-width - 2 * root.field-padding;
+    // Secondary text of the full-name row; the row text shares its layout with
+    // it, so its width counts against the name.
+    property <string> full-detail: root.full-row >= 0 && root.full-row < root.filtered.length
+        ? root.details[root.filtered[root.full-row]] : "";
+    property <length> row-text-width: root.width - 2 * root.list-border-width - 2 * root.field-padding
+        - (root.full-detail != "" ? full-detail-measure.preferred-width + root.field-padding : 0px);
     property <bool> full-shown: root.show-full-name && root.full-text != "" && full-measure.preferred-width > root.row-text-width;
     property <length> rows-height: max(min(root.filtered.length, root.list-max-rows), 1) * root.list-row-height;
 
@@ -251,6 +256,10 @@ export component SearchSelectBase inherits Rectangle {
                     }
                 }
                 row-touch := TouchArea {
+                    accessible-role: list-item;
+                    accessible-label: root.model[index];
+                    accessible-item-selectable: true;
+                    accessible-item-selected: index == root.selected-index;
                     clicked => { root.pick(row); }
                     changed has-hover => {
                         if self.has-hover {
@@ -266,6 +275,12 @@ export component SearchSelectBase inherits Rectangle {
         full-measure := Text {
             visible: false;
             text: root.full-text;
+            font-size: root.font-size;
+        }
+        // Measures the full-name row's detail; never drawn.
+        full-detail-measure := Text {
+            visible: false;
+            text: root.full-detail;
             font-size: root.font-size;
         }
         full-line := Rectangle {

@@ -2085,6 +2085,9 @@ export component AppWindow inherits Window {
         // or Enter, Space or Down on the focused button, opens the list.
         project-button := FocusScope {
             height: Theme.chip-height;
+            accessible-role: button;
+            accessible-label: "Project filter: " + root.project-names[root.project-index];
+            accessible-action-default => { root.project-picker-open = true; }
             key-pressed(event) => {
                 if event.text == Key.Return || event.text == " " || event.text == Key.DownArrow {
                     root.project-picker-open = true;
@@ -2121,8 +2124,6 @@ export component AppWindow inherits Window {
                 }
                 project-touch := TouchArea {
                     mouse-cursor: pointer;
-                    accessible-role: button;
-                    accessible-label: "Project filter: " + root.project-names[root.project-index];
                     clicked => { root.project-picker-open = true; }
                 }
             }
