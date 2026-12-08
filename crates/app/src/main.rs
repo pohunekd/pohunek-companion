@@ -31,13 +31,12 @@ use pohunek_companion_core::{
     AttachConfig, AttachError, Config, DaemonConfig, DialogHost, GroupError, GroupPlacement,
     GroupSection, HostConfig, HostConnection, HostEntry, HostOption, INBOX_ID, IsolationSupport,
     LOCAL_HOST, LayoutConfig, LayoutStore, LiveHost, LiveUpdate, NEEDS_YOU_ID, OpenConfig,
-    OpenKind, OwnerState, PlacementRule, ProjectOption, ProjectSelection,
-    SessionFilter, SessionKey, SessionRow, StateChip, StatusLine, StatusLines, SubSessionTree,
-    TraySummary, View, ViewConfig, WriteOutcome, attach, clip_display, dialog_hosts,
-    discover_records, filter_sections, fold_sections, fuzzy_matches, host_naming_this_machine,
-    host_options, host_status_line, layout_path, name_from_input, open, pinned_project_options,
-    plan_discovery, project_options, rename_session, run_live, set_route,
-    state_chips, state_from_key, write_group,
+    OpenKind, OwnerState, PlacementRule, ProjectOption, ProjectSelection, SessionFilter,
+    SessionKey, SessionRow, StateChip, StatusLine, StatusLines, SubSessionTree, TraySummary, View,
+    ViewConfig, WriteOutcome, attach, clip_display, dialog_hosts, discover_records,
+    filter_sections, fold_sections, fuzzy_matches, host_naming_this_machine, host_options,
+    host_status_line, layout_path, name_from_input, open, pinned_project_options, plan_discovery,
+    project_options, rename_session, run_live, set_route, state_chips, state_from_key, write_group,
 };
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
 use tracing::{debug, error, info, warn};
