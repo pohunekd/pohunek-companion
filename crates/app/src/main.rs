@@ -18,6 +18,7 @@ mod detail;
 mod group_edit;
 mod launch;
 mod logging;
+mod messages;
 mod new_session;
 mod resume;
 mod setup;
@@ -31,10 +32,11 @@ use pohunek_companion_core::{
     GroupSection, HostConfig, HostConnection, HostEntry, HostOption, INBOX_ID, IsolationSupport,
     LOCAL_HOST, LayoutConfig, LayoutStore, LiveHost, LiveUpdate, NEEDS_YOU_ID, OpenConfig,
     OpenKind, OwnerState, PlacementRule, ProjectChip, ProjectSelection, SessionFilter, SessionKey,
-    SessionRow, StateChip, SubSessionTree, TraySummary, View, ViewConfig, WriteOutcome, attach,
-    clip_display, dialog_hosts, discover_records, filter_sections, fold_sections,
-    host_naming_this_machine, host_options, layout_path, name_from_input, open, plan_discovery,
-    project_chips, rename_session, run_live, set_route, state_chips, state_from_key, write_group,
+    SessionRow, StateChip, StatusLine, StatusLines, SubSessionTree, TraySummary, View, ViewConfig,
+    WriteOutcome, attach, clip_display, dialog_hosts, discover_records, filter_sections,
+    fold_sections, host_naming_this_machine, host_options, host_status_line, layout_path,
+    name_from_input, open, plan_discovery, project_chips, rename_session, run_live, set_route,
+    state_chips, state_from_key, write_group,
 };
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
 use tracing::{debug, error, info, warn};
@@ -388,6 +390,8 @@ struct LayoutState {
     /// Every followed host with its connection state, local first.
     hosts: Vec<HostEntry>,
     load_error: Option<String>,
+    /// Dismissal of the layout error line.
+    layout_line: StatusLines,
     /// Placement rules from `companion.toml`, applied to sessions the owner
     /// hands back with "Return to rule placement".
     rules: Vec<PlacementRule>,
@@ -455,7 +459,7 @@ fn set_rows(state: &mut LayoutState, rows: Vec<SessionRow>) {
 
 /// Saves the layout and returns the text for the window's layout error line.
 fn save_layout(state: &mut LayoutState) -> Option<String> {
-    state
+    let text = state
         .store
         .save_if_changed()
         .err()
@@ -463,7 +467,8 @@ fn save_layout(state: &mut LayoutState) -> Option<String> {
             error!(error = %err, "save the layout");
             err.to_string()
         })
-        .or_else(|| state.load_error.clone())
+        .or_else(|| state.load_error.clone());
+    state.layout_line.replace_single(messages::LAYOUT_KEY, text)
 }
 
 /// A layout change the owner made in the window. Sessions and groups are
@@ -717,6 +722,8 @@ struct Publisher {
     migrations: Rc<RefCell<Migrations>>,
     layout: SharedLayout,
     hosts: Rc<RefCell<HostsView>>,
+    /// The host status area, shared with the dismiss control.
+    status: messages::SharedStatusLines,
     /// The setup screen; absent when `companion.toml` is unusable.
     setup: Option<Arc<setup::Setup>>,
 }
@@ -741,12 +748,12 @@ struct HostsView {
     /// Hosts in display order (local first); `None` rows until first seeded.
     rows: Vec<(String, Option<Vec<SessionRow>>)>,
     /// Status line per host that is not connected, by target.
-    down: Vec<(String, String)>,
+    down: Vec<(String, StatusLine)>,
     /// Display name per host target.
     labels: Vec<(String, String)>,
     /// Status line per discovered peer whose daemon is incompatible; these
     /// peers have no rows and are not connected.
-    incompatible: Vec<String>,
+    incompatible: Vec<StatusLine>,
     /// Hosts whose current connection could not read the attention isolation
     /// capability, so their sub-sessions are not isolated.
     isolation_unknown: Vec<String>,
@@ -843,7 +850,7 @@ impl HostsView {
             .map_or_else(|| host.to_owned(), |(_, label)| label.clone())
     }
 
-    fn set_down(&mut self, host: &str, line: Option<String>) {
+    fn set_down(&mut self, host: &str, line: Option<StatusLine>) {
         self.down.retain(|(target, _)| target != host);
         if let Some(line) = line {
             self.down.push((host.to_owned(), line));
@@ -872,7 +879,9 @@ impl HostsView {
             .collect()
     }
 
-    fn status(&self) -> String {
+    /// Every status line, in display order: hosts that are down, incompatible
+    /// peers, then hosts whose isolation capability is unknown.
+    fn status(&self) -> Vec<StatusLine> {
         let order = |target: &str| self.rows.iter().position(|(t, _)| t == target);
         let mut down: Vec<_> = self.down.iter().collect();
         down.sort_by_key(|(target, _)| order(target));
@@ -885,27 +894,40 @@ impl HostsView {
         down.into_iter()
             .map(|(_, line)| line.clone())
             .chain(self.incompatible.iter().cloned())
-            .chain(
-                unknown
-                    .into_iter()
-                    .map(|target| format!("isolation unknown for {}", self.label(target))),
-            )
-            .collect::<Vec<_>>()
-            .join("; ")
+            .chain(unknown.into_iter().map(|target| StatusLine {
+                key: format!("isolation:{target}"),
+                signature: "unknown".to_owned(),
+                text: format!("isolation unknown for {}", self.label(target)),
+            }))
+            .collect()
     }
 }
 
 impl Publisher {
+    /// Stores the current lines of `hosts` for the UI thread to show.
+    fn set_status(&self, hosts: &HostsView) {
+        self.status
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .replace(hosts.status());
+    }
+
     /// Shows why `host` is not followed; its rows stay out of the list.
     fn refuse(&self, host: &LiveHost, message: &str) {
         let label = host.label.as_deref().unwrap_or(&host.target);
-        let status = {
-            let mut hosts = self.hosts.borrow_mut();
-            hosts.set_down(&host.target, Some(format!("{label}: {message}")));
-            hosts.status()
+        let line = StatusLine {
+            key: format!("host:{}", host.target),
+            signature: format!("refused-entry:{message}"),
+            text: format!("{label}: {message}"),
         };
+        {
+            let mut hosts = self.hosts.borrow_mut();
+            hosts.set_down(&host.target, Some(line));
+            self.set_status(&hosts);
+        }
+        let status = self.status.clone();
         if let Err(err) = self.window.upgrade_in_event_loop(move |window| {
-            window.set_status(status.into());
+            messages::show_status(&window, &status);
         }) {
             error!(error = %err, "deliver the hosts error to the UI");
         }
@@ -917,17 +939,18 @@ impl Publisher {
     }
 
     /// Replaces the incompatible-peer status lines.
-    fn set_incompatible(&self, lines: Vec<String>) {
-        let status = {
+    fn set_incompatible(&self, lines: Vec<StatusLine>) {
+        {
             let mut hosts = self.hosts.borrow_mut();
             if hosts.incompatible == lines {
                 return;
             }
             hosts.incompatible = lines;
-            hosts.status()
-        };
+            self.set_status(&hosts);
+        }
+        let status = self.status.clone();
         if let Err(err) = self.window.upgrade_in_event_loop(move |window| {
-            window.set_status(status.into());
+            messages::show_status(&window, &status);
         }) {
             error!(error = %err, "deliver the incompatible hosts to the UI");
         }
@@ -959,40 +982,21 @@ impl Publisher {
                 _ => {}
             }
         }
-        let status = match &update {
+        let status_changed = match &update {
             LiveUpdate::Connected { isolation } => {
                 let mut hosts = self.hosts.borrow_mut();
                 hosts.set_down(&host.target, None);
                 hosts.set_isolation(&host.target, *isolation);
-                Some(hosts.status())
+                self.set_status(&hosts);
+                true
             }
-            LiveUpdate::Reconnecting {
-                attempt,
-                reason,
-                code,
-            } => {
-                let line = match code {
-                    Some(code) => format!("Connection refused ({code}): {reason}"),
-                    None => format!("Reconnecting (attempt {attempt}): {reason}"),
-                };
-                let line = match &host.label {
-                    Some(label) => format!("{label}: {line}"),
-                    None => line,
-                };
+            LiveUpdate::Reconnecting { .. } | LiveUpdate::Lost { .. } => {
                 let mut hosts = self.hosts.borrow_mut();
-                hosts.set_down(&host.target, Some(line));
-                Some(hosts.status())
+                hosts.set_down(&host.target, host_status_line(host, &update));
+                self.set_status(&hosts);
+                true
             }
-            LiveUpdate::Lost { reason } => {
-                let line = match &host.label {
-                    Some(label) => format!("{label}: {reason}"),
-                    None => reason.clone(),
-                };
-                let mut hosts = self.hosts.borrow_mut();
-                hosts.set_down(&host.target, Some(line));
-                Some(hosts.status())
-            }
-            LiveUpdate::Sessions(_) => None,
+            LiveUpdate::Sessions(_) => false,
         };
         // The list changes with a host's sessions and when a remote host
         // becomes unreachable; a reconnect is followed by its seed.
@@ -1057,12 +1061,15 @@ impl Publisher {
         };
         let tray = self.tray.clone();
         let tray_input = self.tray_input.clone();
+        let status_lines = self.status.clone();
         let applied = self
             .window
             .upgrade_in_event_loop(move |window| match update {
                 LiveUpdate::Connected { .. } => {
                     window.set_error("".into());
-                    window.set_status(status.unwrap_or_default().into());
+                    if status_changed {
+                        messages::show_status(&window, &status_lines);
+                    }
                 }
                 LiveUpdate::Sessions(_) => {
                     if let Some(tray) = tray.upgrade() {
@@ -1086,7 +1093,9 @@ impl Publisher {
                         show_arranged(&window, arranged);
                         window.set_layout_error(layout_error.unwrap_or_default().into());
                     }
-                    window.set_status(status.unwrap_or_default().into());
+                    if status_changed {
+                        messages::show_status(&window, &status_lines);
+                    }
                 }
             });
         drop(guard);
@@ -1215,6 +1224,7 @@ struct FollowSettings {
     idle_threshold: Duration,
     rules: Vec<PlacementRule>,
     group_name_max_bytes: usize,
+    status: messages::SharedStatusLines,
     setup: Option<Arc<setup::Setup>>,
 }
 
@@ -1235,6 +1245,7 @@ fn follow_daemons(
         idle_threshold,
         rules,
         group_name_max_bytes,
+        status,
         setup,
     } = settings;
     std::thread::spawn(move || {
@@ -1267,6 +1278,7 @@ fn follow_daemons(
             migrations: Rc::default(),
             layout,
             hosts: Rc::new(RefCell::new(HostsView::new(&hosts))),
+            status,
             setup,
         });
         let local = tokio::task::LocalSet::new();
@@ -1410,11 +1422,13 @@ async fn follow_discovered(
                 publisher.set_incompatible(
                     plan.incompatible
                         .iter()
-                        .map(|peer| {
-                            format!(
+                        .map(|peer| StatusLine {
+                            key: format!("incompatible:{}", peer.key),
+                            signature: peer.protocol_version.to_string(),
+                            text: format!(
                                 "{}: incompatible daemon (protocol {})",
                                 peer.label, peer.protocol_version
-                            )
+                            ),
                         })
                         .collect(),
                 );
@@ -1732,11 +1746,12 @@ fn run_sidebar() -> Result<(), slint::PlatformError> {
         }
     };
     let layout_error = layout_error.map(|err| err.to_string());
-    let layout: SharedLayout = Arc::new(Mutex::new(LayoutState {
+    let mut layout_state = LayoutState {
         store: layout,
         rows: Vec::new(),
         hosts: Vec::new(),
         load_error: layout_error.clone(),
+        layout_line: StatusLines::default(),
         rules: Vec::new(),
         title_max_chars: ViewConfig::default().section_title_max_chars,
         group_name_max_bytes: LayoutConfig::default().group_name_max_bytes,
@@ -1745,7 +1760,19 @@ fn run_sidebar() -> Result<(), slint::PlatformError> {
         queries: HashMap::new(),
         tree: SubSessionTree::default(),
         expanded: HashSet::new(),
-    }));
+    };
+    layout_state
+        .layout_line
+        .replace_single(messages::LAYOUT_KEY, layout_error.clone());
+    let layout: SharedLayout = Arc::new(Mutex::new(layout_state));
+    let status_lines: messages::SharedStatusLines = Arc::default();
+    let board_lines: messages::SharedStatusLines = Arc::default();
+    messages::install(
+        &window,
+        status_lines.clone(),
+        board_lines.clone(),
+        layout.clone(),
+    );
     {
         let mut state = lock(&layout);
         let view = state.store.layout().view();
@@ -1787,6 +1814,7 @@ fn run_sidebar() -> Result<(), slint::PlatformError> {
                 config.open(),
                 tray.as_weak(),
                 tray_input.clone(),
+                board_lines.clone(),
             );
             follow_daemons(
                 window.as_weak(),
@@ -1799,6 +1827,7 @@ fn run_sidebar() -> Result<(), slint::PlatformError> {
                     idle_threshold: config.tray.idle_threshold(),
                     rules: config.layout.rules,
                     group_name_max_bytes: config.layout.group_name_max_bytes,
+                    status: status_lines.clone(),
                     setup: Some(setup),
                 },
                 layout.clone(),
