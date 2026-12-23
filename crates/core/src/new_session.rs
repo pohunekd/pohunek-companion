@@ -228,12 +228,13 @@ impl CreateError {
 }
 
 /// Why `runtime` cannot be launched, or `None` when it can: it must be present
-/// on the host and not reported as an unsupported version.
+/// on the host and not reported as an unsupported version. A newer, untested
+/// release reports `supported: false` with `version_untested` and launches.
 fn unlaunchable_reason(runtime: &AgentRuntime) -> Option<String> {
     if !runtime.available {
         return Some("not available: binary not found on the daemon's PATH".to_owned());
     }
-    if runtime.supported == Some(false) {
+    if runtime.supported == Some(false) && !runtime.version_untested {
         return Some(match runtime.version.as_deref().filter(|v| !v.is_empty()) {
             Some(version) => format!("unsupported version ({version})"),
             None => "unsupported version".to_owned(),
@@ -580,6 +581,7 @@ mod tests {
             path: None,
             version: None,
             supported,
+            version_untested: false,
             config_home_id: None,
             display_name: None,
             audience: None,
@@ -643,6 +645,13 @@ mod tests {
             prompt_name: "t".to_owned(),
             prompt_content: prompt.to_owned(),
         }
+    }
+
+    #[test]
+    fn an_untested_newer_release_stays_launchable() {
+        let mut newer = runtime("newer", true, Some(false));
+        newer.version_untested = true;
+        assert_eq!(unlaunchable_reason(&newer), None);
     }
 
     #[test]
