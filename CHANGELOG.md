@@ -3,6 +3,52 @@
 User-facing changes of Pohunek Companion. Each version section is folded from
 the fragments in `changelog.d/` when its release is prepared.
 
+## 0.1.11 - 2026-12-23
+
+Pohunek Companion 0.1.11 makes the sidebar easier to live with: the project filter stays one button, messages you have read can be closed, names show what they contain, and a newer agent release no longer gets refused just for being newer than tested.
+
+**What's new**
+
+- **One project filter.** A single button names the selected project and opens a searchable list (Ctrl+P, or Cmd+P on macOS), however many projects you have.
+- **Messages you can close.** Every error and status line in the main window has a dismiss control.
+- **Cleaner names.** Invisible characters are removed from session titles, group names, Work links and board text, so a name shows what it contains.
+- **Newer agents stay available.** With a pohunek 0.49 daemon, the New session dialog no longer refuses an agent only because its release is newer than tested, within the same major version.
+
+**Optional: a manager board**
+
+The companion can show what needs you on one manager board (its "Needs you" list) and answer simple questions there. Its rows appear below the sessions that need you and the tray counts them too. A choice, a yes or no, or a one-line answer can be sent from a dialog, and every other row opens on the board. Without a `[board]` section nothing changes.
+
+**Upgrading**
+
+The companion is built against pohunek 0.49, and the setup screen's Install downloads pohunek v0.49.0. It speaks the same daemon protocol as 0.1.10. With a 0.49 daemon, the app does not show yet that a new session started without its repository scripts; `pohunek project hooks <project>` lists them and takes your answer. The board is optional: to use it, add a `[board]` section (`url`, `name`, and `token_file` or `token_store`) and store its device token with `pohunek-companion board token set`.
+
+**Full changelog**
+
+### Added
+
+- An optional `[board]` section in `companion.toml` names a manager board, and `pohunek-companion board token set`, `status` and `clear` keep its device token in a private 0600 file read from stdin, never shown or logged. ([#296](https://github.com/pohunekd/pohunek-companion/issues/296))
+- `pohunek-companion board needs` lists the manager board's Needs you rows, marks which ones the companion can answer, and reports an unreachable board, a refused token or an unsupported board version with its own message and a non-zero exit; the new optional `board.response_max_kib` caps a board response. ([#297](https://github.com/pohunekd/pohunek-companion/issues/297))
+- With a `[board]` section the sidebar shows the manager board's Needs you rows below the sessions that need you, marks the ones to answer on the board, and opens a row's board page with a click; a missing or refused token, an unreachable board or an unsupported board version shows in the status line while the last rows stay dimmed. ([#299](https://github.com/pohunekd/pohunek-companion/issues/299))
+- With a `[board]` section the tray counts the board's Needs you items in its badge and tooltip and lists them in its menu after the sessions, opening an item's board page with a click; while the board is not connected its needs are not counted and the tooltip says so. ([#300](https://github.com/pohunekd/pohunek-companion/issues/300))
+- A row the companion can answer in the Board section opens an answer dialog: one dialog per question, with a choice, a yes/no confirm or a one-line text, sent to the board from the dialog; every other row still opens on the board. ([#301](https://github.com/pohunekd/pohunek-companion/issues/301))
+- `token_store = "keyring"` in the `[board]` section keeps the board device token in the OS keyring (the Secret Service on Linux, the Keychain on macOS) instead of `token_file`, and `pohunek-companion board token set`, `status` and `clear` work with either store. A missing or locked keyring is reported as an error, never replaced by a file. ([#303](https://github.com/pohunekd/pohunek-companion/issues/303))
+- Every error and status line in the main window has a dismiss control, reachable with the pointer and the keyboard. A dismissed host, board or layout line stays hidden while the same failure repeats and returns when the failure changes or comes back after a recovery. ([#339](https://github.com/pohunekd/pohunek-companion/issues/339))
+
+### Changed
+
+- The project filter is one button that names the selected project and opens a searchable list, so its height no longer grows with the number of projects. Typing narrows the list, Up, Down, Enter and Escape work in it, and Ctrl+P (Cmd+P on macOS) opens it from anywhere in the window. ([#340](https://github.com/pohunekd/pohunek-companion/issues/340))
+- The companion is built against pohunek 0.49, and the setup screen's Install downloads pohunek v0.49.0. With a 0.49 daemon, the New session dialog keeps an agent available when its release is newer than tested within the same major version, instead of showing it as unsupported. ([#346](https://github.com/pohunekd/pohunek-companion/issues/346))
+
+### Fixed
+
+- The sidebar catches up at once when the daemon reports that it dropped events for a slow connection, instead of waiting for the next periodic refresh. ([#19](https://github.com/pohunekd/pohunek-companion/issues/19))
+
+### Security
+
+- Session titles, Work links, group names and board text drop every invisible Unicode format character, such as the soft hyphen and tag characters, so hidden text cannot sit inside a displayed name; a group name holding one is refused like a name with a control character. ([#308](https://github.com/pohunekd/pohunek-companion/issues/308))
+- Session titles, Work links, group names and board text also drop the other invisible characters that render as nothing, such as the variation selectors, the Hangul fillers and U+2800 BRAILLE PATTERN BLANK; a presentation selector still keeps an emoji text or emoji presentation when it follows an emoji. ([#313](https://github.com/pohunekd/pohunek-companion/issues/313))
+- A group name that sanitizes to an empty display is refused, and the session detail paths drop every character that renders as nothing, such as the Hangul filler and U+2800 BRAILLE PATTERN BLANK, while keeping spaces as they are. ([#325](https://github.com/pohunekd/pohunek-companion/issues/325))
+
 ## 0.1.10 - 2026-11-24
 
 ### Fixed

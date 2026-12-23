@@ -3694,7 +3694,7 @@ dependencies = [
 
 [[package]]
 name = "pohunek-companion"
-version = "0.1.10"
+version = "0.1.11"
 dependencies = [
  "clap",
  "clap_complete",
@@ -3711,7 +3711,7 @@ dependencies = [
 
 [[package]]
 name = "pohunek-companion-changelog"
-version = "0.1.10"
+version = "0.1.11"
 dependencies = [
  "serde",
  "thiserror 2.0.21",
@@ -3720,7 +3720,7 @@ dependencies = [
 
 [[package]]
 name = "pohunek-companion-core"
-version = "0.1.10"
+version = "0.1.11"
 dependencies = [
  "apple-native-keyring-store",
  "flate2",
