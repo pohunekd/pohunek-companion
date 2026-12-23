@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "appTree": "3ecac2f6ee793d7902633500b44b73725ff9c560",
+  "appTree": "724f39bb70105f67401018bb7f3c9368a5cb790b",
   "device": "headless-software scale 2",
   "shots": [
     {
@@ -10,7 +10,7 @@
       "alt": "Sidebar with sessions that need the owner listed first, followed by groups of working and idle agent sessions",
       "width": 640,
       "height": 1600,
-      "sha256": "7b49c91f87abc24d0996303b395b05ff76d767b190094121706deb4299587251"
+      "sha256": "6324ea2d0f3129bb289608b5e401c2e616b21185a04d697cceb0613802fcbff9"
     },
     {
       "id": "by-state",
@@ -19,16 +19,16 @@
       "alt": "State view with Needs you, Working and Idle sections",
       "width": 640,
       "height": 1600,
-      "sha256": "5b4ff47e57bef454612e1ed00004c9c217b9a5e35c9785a691366af260d5bc12"
+      "sha256": "4a6127c31f7fc3e665829a3715df8c23f5c49bc76a98c7c1de977c1c60f67b92"
     },
     {
       "id": "filters",
       "file": "filters.png",
       "caption": "Filters",
-      "alt": "A project chip and the Ended chip active, showing only that project's sessions",
+      "alt": "One project picked in the project filter and the Ended chip active, showing only that project's sessions",
       "width": 640,
       "height": 1600,
-      "sha256": "d3a6c883c612d000320c428bcd87671455661e372af834a9cea541c8aea3a011"
+      "sha256": "cae854768abdaa90aa017709e6676da9e1fa0d307a2960610ccbb80cdf6178f0"
     },
     {
       "id": "row-actions",
@@ -37,7 +37,7 @@
       "alt": "Action icons shown on a hovered session row",
       "width": 640,
       "height": 1600,
-      "sha256": "2114e83851e834a3e04bf4797f777a837e818e090721d5c0b20d2c5e173d3091"
+      "sha256": "cccaaaaff09760e71e8fca748d17fcf39568f86d5ed0223a4abe288ae47f234c"
     },
     {
       "id": "session-detail",
@@ -46,7 +46,7 @@
       "alt": "Session details view with copyable id, host, agent, state and working directory",
       "width": 640,
       "height": 1600,
-      "sha256": "f529bf644d50a04879112988a6030e180185301a0495e8470b2ebcdef990f80e"
+      "sha256": "86b951025e29e54b11cea03c3601f1a496eced8d6b7e76daa06e76abc4b08273"
     },
     {
       "id": "new-session",
@@ -73,7 +73,7 @@
       "alt": "Setup screen saying Pohunek is not installed, explaining what the install downloads and checks, with Install Pohunek and Check again buttons",
       "width": 640,
       "height": 1600,
-      "sha256": "996457b63e75614751f76886e89fb7ab5e9be6ecb4e796c6940e7427602842ed"
+      "sha256": "6d1c1d466543a0566d6985989561ed896f3ceded18d3809c3741b38d6d25f88e"
     }
   ]
 }
